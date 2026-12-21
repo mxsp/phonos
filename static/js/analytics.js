@@ -278,6 +278,188 @@
             <label><input id="ana-overlay" type="checkbox" checked> Overlay</label>
             <small>${d.pixels.width} × ${d.pixels.height} px · ${d.tables.Regions.length} regions · 4-connected</small></div>`;
     }
+    const sheet = global.PhonosWorksheet;
+    function openSheet(source) {
+        try {
+            const book=source ? sheet.create(source.columns,filtered) : sheet.create();
+            const d={name:source ? source.name+' · '+source.table+' copy' : 'Sheet '+(files.length+1),
+                book, editing:true, tables:{}};
+            recalculate(d);
+            add(d);
+        } catch(e) { error(e.message); }
+    }
+
+    function recalculate(d) {
+        const {book}=d;
+        book.values=sheet.calculate(book.raw);
+        book.keys=book.raw[0].map((_,i)=>sheet.column(i)+(book.columns[i]?' · '+book.columns[i]:''));
+        // Keep blank grid padding out of analysis, missing-value counts and exports.
+        const used=book.keys.map((_,c)=>book.columns[c] || book.raw.some(row=>row[c] !== ''));
+        d.tables.Worksheet=book.values.flatMap((row,r)=>book.raw[r].every(v=>v==='') ? [] :
+            [Object.fromEntries(book.keys.flatMap((k,c)=>used[c]?[[k,row[c]]]:[]))]);
+        const {x,y,type}=d;
+        configure(d,'Worksheet');
+        if (d.numbers.includes(x)) d.x=x;
+        if (d.numbers.includes(y) && x!==y) d.y=y;
+        if (type) d.type=type;
+    }
+
+    function editor(d) {
+        const b=d.book;
+        find('editor').innerHTML=`<div class="an-controls">
+            ${button('undo','Undo') }${button('redo','Redo') }${button('more','+ 10 rows') }${button('col','+ Column')}
+            <small>Paste a block from Excel or enter a formula like =AVERAGE(A1:A10)</small></div>
+            <div class="an-formula"><strong id="ana-ref"></strong><i>ƒx</i>
+                <input id="ana-formula" aria-label="Formula or value" autocomplete="off" spellcheck="false">
+                ${button('enter','Apply')}</div>
+            <div id="ana-cells"></div>
+            <div class="an-actions an-status">${button('values','Export CSV')}${button('back','←') }<span id="ana-position"></span>${button('forward','→')}
+                <small id="ana-summary"></small></div>
+            <details><summary>Formula reference</summary>
+            <p>Use +, -, *, / and parentheses. SUM, COUNT, AVERAGE, MEDIAN, MIN, MAX, STDEV.S and VAR.S accept numbers, cells and rectangular ranges. For example, =SUM(A1:B4)/2. Start a value with an apostrophe to keep it as text.</p>
+            <p>Press Enter to save, Tab to move right or Esc to cancel. Export CSV saves calculated values. Reloading clears all edits.</p></details>`;
+        find('values').onclick=()=>exportTable(d.columns,d.rows,d.name+'.csv');
+        const cells=find('cells'), formula=find('formula');
+        const pageSize=30;
+        function focus(r,c,move=false) {
+            b.r=r; b.c=c;
+            const key=sheet.column(c)+(r+1);
+            find('values').disabled=!d.rows.length;
+            find('ref').textContent=key;
+            formula.value=b.raw[r][c];
+            cells.querySelector('[aria-selected=true]')?.removeAttribute('aria-selected');
+            const el=cells.querySelector(`[data-cell="${key}"]`);
+            el.setAttribute('aria-selected','true');
+            if (move) {el.focus(); el.select();}
+            const stats=sheet.statistics(b.values.map(row=>row[c]).filter(v=>typeof v==='number'));
+            find('summary').textContent=`Column ${sheet.column(c)}   ·   Count ${stats.Count}   ·   Sum ${fmt(stats.Sum)}   ·   Mean ${fmt(stats.Mean)}   ·   Median ${fmt(stats.Median)}`;
+        }
+        function change(action,rebuild=false) {
+            try {
+                error();
+                action();
+                recalculate(d);
+                if (rebuild) draw();
+                else {
+                    cells.querySelectorAll('input').forEach(el=>{
+                        el.value=b.values[el.dataset.r][el.dataset.c];
+                    });
+                    focus(b.r,b.c);
+                }
+                find('undo').disabled=!b.undo.length;
+                find('redo').disabled=!b.redo.length;
+            } catch(e) {error(e.message);}
+        }
+        function commit(value) {
+            if (value!==b.raw[b.r][b.c]) change(()=>sheet.edit(b,[[value]]));
+        }
+        function move(dr,dc) {
+            const r=Math.max(0,Math.min(b.r+dr,b.raw.length-1));
+            const c=Math.max(0,Math.min(b.c+dc,b.keys.length-1));
+            if (Math.floor(r/pageSize)!==Math.floor(b.r/pageSize)) {b.r=r;draw();}
+            focus(r,c,true);
+        }
+        function draw() {
+            const start=Math.floor(b.r/pageSize)*pageSize;
+            const rows=b.values.slice(start,start+pageSize);
+            cells.innerHTML=`<table><thead><tr><th></th>${b.keys.map(k=>`<th>${escape(k)}</th>`).join('')}</tr></thead>
+                <tbody>${rows.map((row,i)=>`<tr><th>${start+i+1}</th>${row.map((v,c)=>{
+                    const key=sheet.column(c)+(start+i+1);
+                    return `<td><input aria-label="${key}" data-cell="${key}" data-r="${start+i}" data-c="${c}" spellcheck="false" autocomplete="off" value="${escape(v)}"></td>`;
+                }).join('')}</tr>`).join('')}</tbody></table>`;
+            find('position').textContent=`${start+1}–${start+rows.length} of ${b.raw.length}`;
+            find('back').disabled=!start;
+            find('forward').disabled=start+rows.length>=b.raw.length;
+            find('undo').disabled=!b.undo.length;
+            find('redo').disabled=!b.redo.length;
+            focus(b.r,b.c);
+        }
+        cells.addEventListener('focusin',e=>{
+            const el=e.target;
+            focus(+el.dataset.r,+el.dataset.c);
+            el.value=formula.value;
+            el.select();
+        });
+        cells.oninput=e=>{formula.value=e.target.value;};
+        cells.addEventListener('focusout',e=>{
+            commit(e.target.value);
+            e.target.value=b.values[b.r][b.c];
+        });
+        cells.onkeydown=e=>{
+            if (e.key==='Escape') {
+                e.target.value=b.raw[b.r][b.c];
+                e.target.blur();
+            } else if (['Tab','Enter','ArrowDown','ArrowUp'].includes(e.key)) {
+                if (e.key==='Tab' && (e.shiftKey ? b.c===0 : b.c===b.keys.length-1)) return;
+                e.preventDefault();
+                e.target.blur();
+                const direction=e.shiftKey || e.key==='ArrowUp' ? -1 : 1;
+                if(e.key==='Tab') move(0,direction);
+                else move(direction,0);
+            }
+        };
+        cells.onpaste=e=>{
+            const text=e.clipboardData.getData('text/plain').replace(/\r\n?/g,'\n').replace(/\n$/,'');
+            if (!/[\t\n]/.test(text)) return;
+            e.preventDefault();
+            if (text.length>2000000) return error('Paste up to 2 million characters at once.');
+            const block=text.split('\n').map(line=>line.split('\t'));
+            e.target.blur();
+            change(()=>sheet.edit(b,block),true);
+        };
+        formula.onkeydown=e=>{
+            if (e.key==='Enter') {commit(formula.value);focus(b.r,b.c,true);}
+            if (e.key==='Escape') formula.value=b.raw[b.r][b.c];
+        };
+        formula.onchange=()=>commit(formula.value);
+        find('enter').onclick=()=>commit(formula.value);
+        for (const dir of ['undo','redo']) find(dir).onclick=()=>change(()=>sheet.history(b,dir),true);
+        find('more').onclick=()=>change(()=>sheet.edit(b,[['']],b.raw.length+9,0),true);
+        find('col').onclick=()=>change(()=>sheet.edit(b,[['']],0,b.keys.length),true);
+        find('back').onclick=()=>move(-pageSize,0);
+        find('forward').onclick=()=>move(Math.min(pageSize,b.raw.length-1-b.r),0);
+        draw();
+    }
+
+    function exportTable(columns,rows,name) {
+        const quote=v=>{
+            let s=String(v??'');
+            if(!numeric(v) && /^\s*[=+@-]/.test(s)) s="'"+s;
+            return '"'+s.replaceAll('"','""')+'"';
+        };
+        const lines=[columns.map(quote).join(',')];
+        for(const row of rows) lines.push(columns.map(k=>quote(Object.hasOwn(row,k)?row[k]:null)).join(','));
+        save(new Blob([lines.join('\r\n')],{type:'text/csv;charset=utf-8'}),name);
+    }
+
+    function showStatistics() {
+        const d=active;
+        const rows=d.numbers.map(k=>{
+            const values=filtered.filter(r=>numeric(r[k])).map(r=>Number(r[k]));
+            return {Column:k,...sheet.statistics(values),'Excluded':filtered.length-values.length};
+        });
+        const pairs=filtered.filter(r=>numeric(r[d.x]) && numeric(r[d.y])).map(r=>[Number(r[d.x]),Number(r[d.y])]);
+        const metrics=sheet.regression(pairs);
+        find('results').innerHTML=rows.length ? `<div class="an-results"><table><thead><tr>
+            ${Object.keys(rows[0]).map(k=>`<th>${k}</th>`).join('')}</tr></thead>
+            <tbody>${rows.map(row=>`<tr>${Object.values(row).map((v,i)=>`<td>${i?fmt(v):escape(v)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>
+            <div class="an-actions"><small>Quartiles use inclusive interpolation. Excluded counts include blanks and nonnumeric values.</small>
+            ${button('summary-csv','Statistics CSV')}</div>
+            ${d.x===d.y?'':`<h4>Linear fit · ${escape(d.y)} against ${escape(d.x)}</h4><div class="an-fit">
+                ${Object.entries(metrics).map(([k,v])=>`<span>${k} <strong>${fmt(v)}</strong></span>`).join('')}</div>`}` :
+            '<small>Enter numeric data to see statistics.</small>';
+        if(rows.length) find('summary-csv').onclick=()=>{
+            const output=rows.slice();
+            const keys=Object.keys(rows[0]);
+            if(d.x!==d.y) {
+                keys.push('X','Y',...Object.keys(metrics));
+                output.push({Column:'Linear fit',X:d.x,Y:d.y,...metrics});
+            }
+            exportTable(keys,output,d.name+'.statistics.csv');
+        };
+    }
+
+
     function render() {
         chart?.destroy();chart=null;
         page=0;selected=null;
@@ -285,17 +467,21 @@
         root.innerHTML=`<header><div><h2>Analytics</h2><small>Local workspace · Cleared on reload</small></div>
             <div class="an-actions">
             ${d?select('files','Dataset',files.map((f,i)=>`${i+1} · ${f.name}`),`${files.indexOf(d)+1} · ${d.name}`)+button('close','Close') : ''}
-            ${button('open','+ Open files')}<input hidden multiple type="file" id="ana-input" accept="image/*,.csv,.tsv,.fa,.fasta,.faa,.fna,.pdb,.ent,.mmcif,.cif,.sdf,.mol,.mol2"></div></header>
+            ${button('new','New sheet')}${button('open','Open files')}<input hidden multiple type="file" id="ana-input" accept="image/*,.csv,.tsv,.fa,.fasta,.faa,.fna,.pdb,.ent,.mmcif,.cif,.sdf,.mol,.mol2"></div></header>
             <div role="alert" id="ana-error"></div>
             ${!d?`<section class="an-empty">
                 <svg width="86" height="58" viewBox="0 0 86 58" fill="none" stroke="currentColor" stroke-width="3"><path d="M3 2v52h81M10 40l19-20 15 11L67 8l13 6"/><path opacity=".4" d="M19 48V37m16 11V31m16 17V34m16 14V19"/></svg>
                 <h3>Drop files to start exploring</h3>
-                <p>CSV & TSV tables · Browser images · FASTA sequences<br>PDB, mmCIF, SDF, MOL & MOL2 structures</p>
+                <p>Spreadsheets · CSV & TSV tables · Images · FASTA sequences<br>PDB, mmCIF, SDF, MOL & MOL2 structures</p>
                 <div class="an-actions">${button('demo','Explore sample data')}${button('browse','Browse files')}</div>
                 <small>20 MiB per file · 8 MP per image · 100,000 rows per table</small></section>`:
             `<div class="an-tools"><div class="an-actions">
-                ${Object.keys(d.tables).map((t,i)=>`<button data-index="${i}" aria-pressed="${t===d.table}">${t}</button>`).join('')}
+                ${d.book ? `<button id="ana-edit" aria-pressed="${d.editing}">Worksheet</button><button id="ana-analyze" aria-pressed="${!d.editing}">Analysis</button>` :
+                    button('copy','Copy to sheet')}
+                ${d.book?'':Object.keys(d.tables).map((t,i)=>`<button data-index="${i}" aria-pressed="${t===d.table}">${t}</button>`).join('')}
                 ${d.text?button('viewer','Open in 3D ↗'):''}</div>${tools(d)}</div>
+            <div class="an-panel" id="ana-editor" ${d.editing?'':'hidden'}></div>
+            <div id="ana-analysis" ${d.editing?'hidden':''}>
             <div class="an-panel">
             <div class="an-controls">
                 ${select('type','Plot',['Line','Scatter','Bar','Histogram'],d.type)}
@@ -306,9 +492,11 @@
             <div class="an-views">${d.gray?'<canvas id="ana-image" title="Click a region to inspect"></canvas>':''}
                 <div class="an-plot"><canvas id="ana-chart"></canvas></div></div>
             <small id="ana-note"></small></div>
+            <details class="an-panel" id="ana-stats"><summary>Descriptive statistics & linear regression</summary><div id="ana-results"></div></details>
             <div class="an-panel"><div class="an-actions"><strong id="ana-count"></strong>
                 ${button('prev','← Previous')}${button('next','Next →')}</div>
-                <div id="ana-grid"></div><pre id="ana-detail"></pre></div>`}`;
+                <div id="ana-grid"></div><pre id="ana-detail"></pre></div></div>`}`;
+        find('new').onclick=()=>openSheet();
         find('open').onclick=()=>find('input').click();
         find('input').onchange=e=>importFiles([...e.target.files]);
         if(!d) {
@@ -322,6 +510,12 @@
             active=files.at(-1);
             render();
         };
+        if(d.book) {
+            find('edit').onclick=()=>{d.editing=true;render();};
+            find('analyze').onclick=()=>{d.editing=false;render();};
+            if(d.editing) {editor(d);return;}
+        } else find('copy').onclick=()=>openSheet(d);
+        find('stats').ontoggle=()=>{if(root && active===d && find('stats')?.open) showStatistics();};
         root.querySelectorAll('[data-index]').forEach(b=>b.onclick=()=>{
             configure(d,Object.keys(d.tables)[b.dataset.index]);render();
         });
@@ -366,16 +560,7 @@
         find('prev').onclick=()=>{page--;grid();};
         find('next').onclick=()=>{page++;grid();};
         find('png').onclick=()=>find('chart').toBlob(b=>save(b,d.name+'.plot.png'));
-        find('csv').onclick=()=>{
-            const quote=v=>{
-                let s=String(v??'');
-                if(!numeric(v)&&/^\s*[=+@-]/.test(s)) s="'"+s;
-                return '"'+s.replaceAll('"','""')+'"';
-            };
-            const lines=[d.columns.map(quote).join(',')];
-            for(const r of filtered) lines.push(d.columns.map(k=>quote(Object.hasOwn(r,k)?r[k]:null)).join(','));
-            save(new Blob([lines.join('\r\n')],{type:'text/csv'}),d.name+'.'+d.table+'.csv');
-        };
+        find('csv').onclick=()=>exportTable(d.columns,filtered,d.name+'.'+d.table+'.csv');
         refresh();
     }
     function choose(row) {
@@ -395,6 +580,7 @@
         page=0;selected=null;
         if(d.gray) mask();
         grid();plot();
+        if(find('stats').open) showStatistics();
     }
     function grid() {
         const d=active, start=25*page, rows=filtered.slice(start,start+25);
@@ -442,13 +628,13 @@
         find('note').textContent=!data.length?'No numeric points for this selection.':hist?
             'Bins labelled by lower edge · All valid Y values':`${sampled.length} of ${points.length} points · Select a point or row to inspect · Statistics use all filtered Y values`;
         if(!data.length)return;
-        const color='#98aec0', grid={color:'#93b4ce23'};
+        const color='#aeaeb2', grid={color:'#ffffff1a'};
         const axis=text=>({title:{display:true,text,color},ticks:{color,maxTicksLimit:10},grid});
         chart=new global.Chart(find('chart'),{
             type:bar?'bar':'scatter',
             data:{labels:bar?labels:undefined,datasets:[{data,showLine:d.type==='Line',
-                backgroundColor:ctx=>!hist&&selected&&sampled[ctx.dataIndex]===selected?'#ffb83d':'#36cfb0',
-                borderColor:'#36cfb0',borderWidth:1.5,pointRadius:ctx=>selected&&sampled[ctx.dataIndex]===selected?7:2.8}]},
+                backgroundColor:ctx=>!hist&&selected&&sampled[ctx.dataIndex]===selected?'#ffb83d':'#409cff',
+                borderColor:'#409cff',borderWidth:1.5,pointRadius:ctx=>selected&&sampled[ctx.dataIndex]===selected?7:2.8}]},
             options:{animation:false,maintainAspectRatio:false,plugins:{legend:{display:false}},
                 scales:{x:axis(hist?d.y:d.x),y:axis(hist?'Count':d.y)},
                 onClick:(_,items,source)=>{

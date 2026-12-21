@@ -205,9 +205,26 @@
             { title: 'Import the selection', text: 'Import the database entries I selected into my project.' },
             { title: 'Find related entries', text: 'For the entry I have open (or the top result), find the related UniProt, PDB, AlphaFold and PubChem entries.' },
         ],
+        workbenches: [
+            { title: 'Analyze workbench', text: 'Inspect and summarize my saved records in this biological workbench using workbench_list and workbench_analyze.' },
+            { title: 'Run statistical check', text: 'Audit the latest workbench dataset for outliers or run a statistical test with stats_assist.' },
+        ],
+        intelligence: [
+            { title: 'Audit reproducibility', text: 'Run data_quality_audit, contradictions_detect and reproducibility_check on this project and explain the top actions.' },
+            { title: 'Generate report', text: 'Summarize our experiments, memory, claims and workbench findings with intelligence_report.' },
+        ],
     };
 
     function suggestions() {
+        if (window.PhonosWorkbenchContext && window.PhonosWorkbenchContext.workbench) {
+            const wb = window.PhonosWorkbenchContext.workbench;
+            const title = window.PhonosWorkbenchContext.title || wb;
+            return [
+                { title: 'Analyze ' + wb, text: 'Use workbench_list and workbench_analyze to summarize my ' + wb + ' findings ("' + title + '").' },
+                { title: 'Save to memory', text: 'Record the key finding from this ' + wb + ' session into project scientific memory with memory_save.' },
+                { title: 'Check quality', text: 'Run data_quality_audit and reproducibility_check on this project.' },
+            ];
+        }
         if (isVisible(document.querySelector('#project-research article[data-record-id]'))) {
             return [
                 {title:'Trace connections', text:'Check this registry record and summarize its linked project evidence. Cite the IDs and revisions.'},
@@ -412,6 +429,13 @@
                 visibleFacts.unshift.apply(visibleFacts, view.facts.map(function (f) { return clip(f, 160); }));
                 visibleFacts.length = Math.min(visibleFacts.length, MAX_FACTS);
             }
+        }
+        if (window.PhonosWorkbenchContext && window.PhonosWorkbenchContext.workbench) {
+            context.workbench = {
+                id: clip(window.PhonosWorkbenchContext.workbench, 32),
+                title: clip(window.PhonosWorkbenchContext.title, 120),
+                project_id: window.PhonosWorkbenchContext.projectId || null,
+            };
         }
         if (selected.length) context.selection = selected;
         if (Object.keys(viewSettings).length) context.settings = viewSettings;

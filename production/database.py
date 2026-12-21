@@ -1076,6 +1076,61 @@ def _apply_legacy_migrations(cursor):
         )
     """)
 
+    # Phase 4: Biological data workbenches (revisioned, encrypted at rest, project-scoped).
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS workbench_records (
+            id TEXT PRIMARY KEY,
+            project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+            record_id TEXT NOT NULL,
+            revision INTEGER NOT NULL,
+            workbench TEXT NOT NULL,
+            author_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            details BYTEA NOT NULL,
+            payload BYTEA,
+            UNIQUE(project_id, record_id, revision)
+        )
+    """)
+    cursor.execute(
+        "CREATE INDEX IF NOT EXISTS idx_workbench_records_project ON workbench_records(project_id, workbench, created_at)"
+    )
+
+    # Phase 5: Persistent project-level scientific memory and evidence-linked claims.
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS pandora_memory (
+            id TEXT PRIMARY KEY,
+            project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+            memory_id TEXT NOT NULL,
+            revision INTEGER NOT NULL,
+            kind TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'active',
+            author_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            details BYTEA NOT NULL,
+            UNIQUE(project_id, memory_id, revision)
+        )
+    """)
+    cursor.execute(
+        "CREATE INDEX IF NOT EXISTS idx_pandora_memory_project ON pandora_memory(project_id, kind, status)"
+    )
+
+    # Phase 5: Unified project activity and approval history log.
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS pandora_activity (
+            id TEXT PRIMARY KEY,
+            project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+            category TEXT NOT NULL,
+            action TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'recorded',
+            actor_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            details BYTEA NOT NULL
+        )
+    """)
+    cursor.execute(
+        "CREATE INDEX IF NOT EXISTS idx_pandora_activity_project ON pandora_activity(project_id, created_at)"
+    )
+
     _maybe_rename_column(cursor, "user_credentials", "password_hash", "password")
     _maybe_rename_column(cursor, "user_credentials", "is_verified", "email_verified")
 

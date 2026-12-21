@@ -102,11 +102,13 @@ TESTS=(
   tests/test_pandora_upgrades.py
   tests/test_agent_helios.py
   tests/test_pandora_leases.py
+  tests/test_phase4_5_workbenches_intelligence.py
 )
 
 failed=()
 if command -v node >/dev/null 2>&1; then
   node --test tests/analytics.test.cjs || failed+=("tests/analytics.test.cjs")
+  node --test tests/workbenches_parsers.test.cjs || failed+=("tests/workbenches_parsers.test.cjs")
 fi
 for file in "${TESTS[@]}"; do
   echo "::group::$file"

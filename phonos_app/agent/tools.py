@@ -1984,11 +1984,12 @@ PACKS = {
     "literature": "Scientific papers: paper_search (arXiv, Europe PMC, bioRxiv/medRxiv, OpenAlex), paper_details, "
                   "citation_graph, and the project's paper library (library_add with full text, library_search for "
                   "citable passages, library_read, library_list, library_cite for BibTeX).",
-    "journal": "Project samples, experiments and saved worksheets (registry_search, registry_get, registry_stats, registry_save). "
-               "The project's research journal and evidence log for long work: journal_add / journal_update "
-               "(hypotheses, questions, decisions, results, to-dos with status), journal_list, evidence_add / "
-               "evidence_list (claims with sources and confidence), research_report (report with references and "
-               "BibTeX).",
+    "journal": "Project samples, experiments, saved worksheets and Pandora Intelligence (registry_search, registry_get, "
+               "registry_stats, registry_save, memory_search, memory_save, experiment_summarize, experiments_compare, "
+               "stats_assist, chart_generate, data_quality_audit, contradictions_detect, reproducibility_check, "
+               "intelligence_report, activity_history). Also the research journal and evidence log (journal_*, evidence_*, research_report).",
+    "workbenches": "Biological data workbenches (Microscopy, Genomics, Transcriptomics, Proteomics, Metabolomics, "
+                   "Flow Cytometry, Pathology, Chemistry, Ecology): workbench_list, workbench_get, workbench_analyze, workbench_save.",
     "bio": "Sequence, structure and chemistry analysis: sequence_analysis, align_sequences, structure_compare, "
            "structure_contacts, structure_ligands, molecule_similarity, admet_lipinski_profile, "
            "design_mutation_scan, lab maths (solution_calc, convert_units, protein_extinction, statistics).",
@@ -2023,6 +2024,7 @@ PACK_OF_CATEGORY = {
     "Graph": "graph",
     "Literature": "literature",
     "Journal": "journal",
+    "Workbenches": "workbenches",
     "Notebooks": "collab", "Pipelines": "collab", "Flows": "collab", "Teams": "collab", "Activity": "collab",
     "Support": "collab",
     "Browser": "browser",
@@ -2039,7 +2041,10 @@ PACK_HINTS = {
                   r"references?\b|bibliograph|bibtex|review article|state of the art|prior work|library",
     "journal": r"registry|sample|experiment|worksheet|saved analys|proben|versuch|arbeitsblatt|hypothes|journal|evidence|decision|decide|\breport\b|write.?up|summar(y|ize) (the|our) "
                r"(work|progress|findings)|progress|so far|where (were|are) we|next steps?|to-?do|research plan|"
-               r"long.?term|over the (next|coming)|campaign|pareto|playbook|blackboard|ledger|milestone|dead.?end|red.?team|team lead",
+               r"long.?term|over the (next|coming)|campaign|pareto|playbook|blackboard|ledger|milestone|dead.?end|red.?team|team lead|"
+               r"memory|claim|contradict|reproducib|data quality|inconsisten|outlier|t-?test|anova|mann.?whitney|cohen|approval history|compare experiment",
+    "workbenches": r"workbench|microscop|ome-?tiff|tiff|genom|bed\b|vcf\b|transcriptom|volcano|rna-?seq|proteom|spectrum|mgf\b|"
+                   r"metabolom|chromatogram|flow cytometr|fcs\b|gating|patholog|whole.?slide|\broi\b|molecule editor|ecolog|geojson|biodiversit|shannon",
     "bio": r"sequence|align|blast|mutat|residue|structure|rmsd|contact|pocket|ligand|smiles|molecule|compound|"
            r"tanimoto|similarity|substructure|lipinski|admet|molar|dilution|concentration|extinction|"
            r"fold|dock|binder|rfdiffusion|mpnn|boltz|openfold|chai|bioemu|gnina|p2rank|ddg|thermostabil|"
@@ -2084,6 +2089,13 @@ def packs_for_turn(prompt: str, context: dict | None = None) -> set[str]:
     route = str(((context or {}).get("route") or (context or {}).get("view") or "")).lower()
     if any(isinstance(item, dict) and item.get("type") == "registry"
            for item in ((context or {}).get("selection") or [])):
+        found.add("journal")
+    if "workbench" in route or (context or {}).get("workbench") or any(
+        isinstance(item, dict) and item.get("type") == "workbench"
+        for item in ((context or {}).get("selection") or [])
+    ):
+        found.update({"workbenches", "journal"})
+    if "intelligence" in route:
         found.add("journal")
     if "viewer" in route or (context or {}).get("viewer"):
         found.update({"3d", "bio"})
@@ -2271,6 +2283,7 @@ from .literature_tools import LITERATURE_SPECS  # noqa: E402
 from .db_tools import DB_SPECS  # noqa: E402
 from .biodb_tools import BIODB_SPECS  # noqa: E402
 from .registry_tools import REGISTRY_SPECS  # noqa: E402
+from .intelligence_tools import INTELLIGENCE_SPECS  # noqa: E402
 from .journal_tools import JOURNAL_SPECS  # noqa: E402
 from .model_runs import MODEL_RUN_SPECS  # noqa: E402
 from .crispr_tools import CRISPR_SPECS  # noqa: E402
@@ -2303,6 +2316,7 @@ TOOL_SPECS.extend(DB_SPECS)
 TOOL_SPECS.extend(BIODB_SPECS)
 TOOL_SPECS.extend(JOURNAL_SPECS)
 TOOL_SPECS.extend(REGISTRY_SPECS)
+TOOL_SPECS.extend(INTELLIGENCE_SPECS)
 TOOL_SPECS.extend(MODEL_RUN_SPECS)
 TOOL_SPECS.extend(CRISPR_SPECS)
 TOOL_SPECS.extend(UI_PILOT_SPECS)

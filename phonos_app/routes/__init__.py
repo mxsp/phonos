@@ -71,6 +71,8 @@ from . import api_iot_bridge  # noqa: F401 - IoT Device Bridge v2 API
 from .promo_routes import register_promo_routes  # noqa: F401
 from . import oauth  # noqa: F401 — Google OAuth login/register routes
 from .api_research import registry as research_registry
+from .api_workbenches import workbench_bp
+from .api_intelligence import intelligence_bp
 from .api_project_history import register_project_history_routes  # noqa: F401 - Project history/log routes
 from .api_quantum import register_quantum_routes  # noqa: F401 - Quantum Settings & execution routes
 from .api_hpc import register_hpc_routes  # noqa: F401 - HPC compute cluster routes
@@ -89,6 +91,8 @@ try:
     register_pipeline_routes(app)
     register_project_history_routes(app)
     app.register_blueprint(research_registry)
+    app.register_blueprint(workbench_bp)
+    app.register_blueprint(intelligence_bp)
     register_quantum_routes(app)
     register_hpc_routes(app)
     try:

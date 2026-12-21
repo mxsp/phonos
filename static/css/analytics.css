@@ -1,0 +1,137 @@
+/* Scoped to the analytical workspace. */
+.an-suite {
+    --line:var(--hig-hairline, #ffffff1a);
+    --quiet:var(--hig-label-secondary, #aeaeb2);
+    --blue:var(--hig-accent, #0a84ff);
+    color:var(--hig-label, #f5f5f7);
+    background:var(--hig-bg, #141416);
+    border:1px solid var(--line);
+    border-radius:12px;
+    font:13px/1.5 var(--hig-font-sans,-apple-system,system-ui,sans-serif);
+    padding:clamp(10px,2vw,24px);
+    min-height:75vh;
+    color-scheme:dark;
+    container-type:inline-size;
+}
+.an-suite * {box-sizing:border-box}
+.an-suite [hidden],.an-suite :is(pre,[role=alert]):empty {display:none}
+.an-suite :is(header,.an-actions,.an-controls) {display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.an-suite header {justify-content:space-between;margin-bottom:18px}
+.an-suite :is(h2,h3) {font-size:22px;letter-spacing:-.4px;margin:0;color:inherit}
+.an-suite small,.an-suite label,.an-suite p {color:var(--quiet);font-size:12px}
+.an-suite label {display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.an-suite :is(input,button,select) {
+    border:1px solid var(--hig-hairline-strong,#ffffff2e);background:var(--hig-surface-elevated,#2c2c2e);color:inherit;border-radius:9px;
+    font:inherit;padding:7px 10px;max-width:100%;accent-color:var(--blue)
+}
+.an-suite select {max-width:min(220px,60cqw);color:white}
+.an-suite input[type=number] {width:86px}
+.an-suite input[type=search] {width:145px}
+.an-suite button {cursor:pointer;font-weight:550}
+.an-suite button:disabled {opacity:.45;cursor:default}
+.an-suite button:hover:enabled {border-color:var(--blue)}
+.an-suite :is(#ana-open,#ana-apply,#ana-browse,button[aria-pressed=true]) {background:var(--blue);border-color:transparent;color:#fff}
+.an-suite [role=alert] {background:#4b282a;color:#ffcaca;padding:12px;margin:12px 0;overflow-wrap:anywhere}
+.an-empty {min-height:55vh;border:1px dashed #ffffff30;display:grid;place-content:center;justify-items:center;gap:16px;text-align:center;border-radius:16px;background:radial-gradient(ellipse at top,#0a84ff1a,transparent 70%)}
+.an-empty svg {color:var(--blue)}
+.an-empty p {font-size:14px;margin:0;line-height:1.9}
+.an-empty .an-actions {justify-content:center}
+.an-tools .an-controls {margin-top:12px}
+.an-panel {background:var(--hig-surface,#1c1c1e);border:1px solid var(--line);border-radius:16px;margin-top:14px;padding:14px}
+#ana-metrics {display:grid;grid-template-columns:repeat(auto-fit,minmax(95px,1fr));margin:16px 0;border-block:1px solid var(--line);padding-block:12px;gap:10px;color:var(--quiet)}
+#ana-metrics strong {display:block;font-size:19px;font-weight:600;font-variant-numeric:tabular-nums;letter-spacing:-.4px;color:#f5f5f7;overflow-wrap:anywhere}
+.an-views {display:flex;gap:16px;align-items:center;margin-bottom:10px}
+.an-plot {min-width:0;flex:1;height:285px;position:relative}
+#ana-image {width:auto;max-width:45%;max-height:335px;cursor:crosshair}
+#ana-grid {overflow:auto;max-height:365px;margin-top:12px}
+#ana-grid table {border-collapse:collapse;min-width:100%;font-size:12px;color:inherit}
+#ana-grid th {position:sticky;top:0;background:#2c2c2e;text-align:left}
+#ana-grid button {white-space:nowrap;background:transparent;border:0;color:#d1d1d6}
+#ana-grid td {border-bottom:1px solid var(--line);padding:7px 10px;max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-variant-numeric:tabular-nums}
+#ana-grid tbody tr {cursor:pointer}
+#ana-grid tbody tr:hover {background:#ffffff0d}
+#ana-grid tr[aria-selected=true] {background:#0a84ff38;color:white}
+#ana-detail {white-space:pre-wrap;overflow-wrap:anywhere;max-height:140px;overflow:auto;color:var(--blue)}
+@container (max-width:680px) {
+    .an-views {display:block}
+    #ana-image {max-width:100%;display:block;margin:auto}
+    .an-plot {height:235px}
+    .an-suite .an-panel {padding:9px}
+}
+
+.an-suite :is(button,input,select):focus-visible {
+    outline: 2px solid var(--blue);
+    outline-offset: 2px;
+}
+.an-suite .an-actions button[aria-pressed] {background:transparent;color:var(--quiet);border-color:transparent}
+.an-suite .an-actions button[aria-pressed=true] {
+    background:#ffffff20;
+    color:#fff;
+    box-shadow:0 1px 3px #0003;
+}
+.an-suite .an-actions button[aria-pressed]:only-child {padding-inline:0;background:transparent;box-shadow:none}
+.an-suite .an-tools>div:first-child {gap:4px}
+#ana-copy,#ana-viewer {order:1}
+#ana-copy {margin-left:auto}
+.an-suite summary {cursor:pointer;font-size:14px;font-weight:550;letter-spacing:-.15px}
+.an-suite details[open] summary {margin-bottom:12px}
+#ana-editor details {padding:12px 0 0;color:var(--quiet)}
+.an-formula {display:flex;align-items:center;gap:12px;margin:12px 0}
+.an-formula strong {width:52px;text-align:center}
+.an-formula i {font:italic 18px Georgia;color:var(--quiet)}
+#ana-formula {flex:1;min-width:0;background:#ffffff0a}
+.an-suite :is(#ana-cells,.an-results) {
+    max-height:52vh;
+    overflow:auto;
+    border-radius:10px;
+    border:1px solid var(--line);
+    margin-bottom:12px;
+}
+.an-suite :is(#ana-cells,.an-results) table {
+    width:100%;
+    border-collapse:separate;
+    border-spacing:0;
+    font-variant-numeric:tabular-nums;
+}
+.an-suite :is(#ana-cells,.an-results) :is(td,th) {
+    border:0;
+    border-right:1px solid var(--line);
+    border-bottom:1px solid var(--line);
+    padding:7px 12px;
+    font-size:12px;
+    white-space:nowrap;
+    text-align:right;
+}
+.an-suite :is(#ana-cells,.an-results) th {
+    position:sticky;
+    top:0;
+    background:#28282a;
+    color:#d1d1d6;
+    z-index:1;
+    font-weight:550;
+    text-transform:none;
+    letter-spacing:0;
+}
+.an-suite #ana-cells th {text-align:center;max-width:230px;overflow:hidden;text-overflow:ellipsis}
+#ana-cells th:first-child {left:0;min-width:40px}
+#ana-cells thead th:first-child {z-index:2}
+.an-suite #ana-cells td {padding:0;min-width:106px}
+#ana-cells input {
+    display:block;
+    width:100%;
+    height:31px;
+    border-radius:0;
+    border:none;
+    background:transparent;
+    text-align:right;
+    padding:4px 9px;
+    font-size:13px;
+    font-variant-numeric:tabular-nums;
+}
+#ana-cells input[aria-selected=true] {outline:2px solid var(--blue);outline-offset:-2px;background:#0a84ff20}
+#ana-cells input:focus {text-align:left}
+#ana-summary {margin-left:auto;white-space:pre-wrap;font-variant-numeric:tabular-nums}
+.an-fit {display:flex;flex-wrap:wrap;gap:12px 26px;color:var(--quiet)}
+.an-fit strong {color:#f5f5f7;font-variant-numeric:tabular-nums;margin-left:6px}
+.an-suite .an-results td:first-child {text-align:left}
+.an-suite .an-results tbody tr:hover {background:#ffffff08}

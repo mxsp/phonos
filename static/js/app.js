@@ -453,6 +453,7 @@ const BreadcrumbManager = {
         'usage': 'Usage',
         'search': 'Search',
         'preview': 'Preview',
+        'analytics': 'Analytics',
         'visualizer': 'Visualizer',
         'user-models': 'Custom Models',
         'user-model-builder': 'Model Builder',
@@ -538,7 +539,7 @@ const BreadcrumbManager = {
         // instead of stacking unrelated views endlessly.
         const topLevelViews = new Set([
             'dashboard', 'projects', 'jobs', 'submit-job', 'databases', 'files',
-            'usage', 'visualizer', 'settings', 'user-models', 'api-docs', 'bunches',
+            'usage', 'analytics', 'visualizer', 'settings', 'user-models', 'api-docs', 'bunches',
             'flows', 'teams', 'search', 'api-tokens', 'admin', 'containers', 'model-library',
             'addons', 'addon'
         ]);
@@ -2282,6 +2283,7 @@ const SrAnnouncer = {
             'files': 'Files',
             'jobs': 'Jobs',
             'submit-job': 'New Job',
+            'analytics': 'Analytics',
             'visualizer': '3D Visualizer',
             'settings': 'Settings',
             'usage': 'Usage Analytics',
@@ -3533,6 +3535,7 @@ const Views = {
         this.preload(viewName);
 
         return Animations.transitionPage(async () => {
+            if (previousView === 'analytics') window.PhonosAnalytics.unmount();
             // Runs even when a newer switch has taken over: the viewer must be released.
             if (previousView === 'visualizer' && viewName !== 'visualizer' && typeof this.cleanupMolVisRuntime === 'function') {
                 this.cleanupMolVisRuntime();
@@ -3606,6 +3609,9 @@ const Views = {
                     break;
                 case 'preview':
                     await this.renderPreview();
+                    break;
+                case 'analytics':
+                    window.PhonosAnalytics.mount(this.contentArea);
                     break;
                 case 'visualizer':
                     await this.renderMolecularVisualizer();
@@ -3698,6 +3704,7 @@ const Views = {
             'usage': 'Usage Analytics',
             'search': 'Search',
             'preview': 'Model Preview',
+            'analytics': 'Analytics',
             'visualizer': '3D Visualizer',
             'bunches': 'Batch Jobs',
             'databases': 'Public Databases',
@@ -23122,6 +23129,10 @@ if signature == expected:
 
         App._pendingMolVisTarget = null;
 
+        if (pending.type === 'analytics') {
+            await this.processMolVisPDB(pending.text, pending.filename);
+            return true;
+        }
         if (pending.type === 'job') {
             if (pending.artifactFilename) {
                 await this.loadMolVisPDBFromJobArtifact(
@@ -31150,7 +31161,7 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
 
     analyzeMolVisPDB(text, plddtScores = null) {
         const lines = text.split('\n');
-        const format = this.inferMolVisFormat(text, 'structure.pdb');
+        const format = this.inferMolVisFormat(text);
         let header = { title: 'N/A', method: 'N/A', resolution: 'N/A', id: 'N/A' };
         let atoms = 0;
         let residueCounts = {};
@@ -50965,7 +50976,6 @@ const App = {
         menu.className = 'file-context-menu';
         menu.id = 'file-context-menu';
         menu.style.left = Math.min(e.clientX, window.innerWidth - 200) + 'px';
-        menu.style.top = Math.min(e.clientY, window.innerHeight - 250) + 'px';
 
         const ext = filename.split('.').pop().toLowerCase();
         const isMolecular = ['pdb', 'cif', 'mmcif', 'mol', 'mol2', 'sdf', 'xyz'].includes(ext);
@@ -50976,6 +50986,11 @@ const App = {
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
                 Preview
             </button>
+            ${window.PhonosAnalytics?.supports(filename) ? `
+            <button class="file-context-menu-item" data-action="analytics">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v18h18M8 17v-6m5 6V5m5 12V8"/></svg>
+                Open in Analytics
+            </button>` : ''}
             <button class="file-context-menu-item" data-action="download">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                 Download
@@ -51015,6 +51030,7 @@ const App = {
                     case 'download': this.downloadFile(fileId); break;
                     case 'duplicate': this.copyFile(projectId, fileId, filename); break;
                     case 'rename': this.renameFile(projectId, fileId, filename); break;
+                    case 'analytics': window.PhonosAnalytics.fromProject(fileId, filename); break;
                     case 'view3d': this.openProjectViewer(projectId, fileId, filename); break;
                     case 'quickpreview': this.quickFilePreview(fileId, filename); break;
                     case 'delete': this.deleteProjectFile(projectId, fileId); break;
@@ -51023,6 +51039,7 @@ const App = {
         });
 
         document.body.appendChild(menu);
+        menu.style.top = Math.max(0, Math.min(e.clientY, window.innerHeight - menu.offsetHeight)) + 'px';
         this._fileContextMenuOpen = true;
     },
 

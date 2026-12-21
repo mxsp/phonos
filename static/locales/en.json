@@ -7,7 +7,7 @@
   "common": {
     "optionalParen": "(optional)",
     "phonos": "Phonos",
-    "version": "v2.0.005",
+    "version": "v2.0.006",
     "loading": "Loading...",
     "error": "Error",
     "success": "Success",
@@ -135,6 +135,7 @@
     "tools": "Tools",
     "resourceUsage": "Resource Usage",
     "visualizer": "3D Visualizer",
+    "dataAnalytics": "Analytics",
     "visualizer3D": "3D Visualizer",
     "databases": "Databases",
     "platform": "Platform",

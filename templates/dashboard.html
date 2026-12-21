@@ -51,13 +51,16 @@
 {% endif %}    <link rel="stylesheet" href="{{ url_for('static', filename='css/oversight.css') }}">
     {% include '_i18n_scripts.html' %}
     <script defer src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
-    <script defer src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+    <script defer src="{{ url_for('static', filename='vendor/chart.min.js') }}"></script>
     {% set molstar_defer = True %}
     {% include '_molstar_head.html' %}
 
     <link rel="stylesheet" href="{{ url_for('static', filename='css/brutalist.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/sidebar-update.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/addons.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/analytics.css') }}">
+    <script defer src="{{ url_for('static', filename='js/worksheet.js') }}"></script>
+    <script defer src="{{ url_for('static', filename='js/analytics.js') }}"></script>
     <link rel="stylesheet" href="{{ url_for('static', filename='css/mol_visualizer.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/welcome-wizard.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/notifications-sidebar.css') }}">
@@ -189,6 +192,12 @@
                             <line x1="12" y1="22.08" x2="12" y2="12"/>
                         </svg>
                         <span data-i18n="nav.visualizer3D">3D Visualizer</span>
+                    </button>
+                    <button class="nav-item" data-view="analytics" aria-label="Analytics" title="Analytics">
+                        <svg class="nav-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                            <path d="M3 3v18h18M8 17v-6m5 6V5m5 12V8"/>
+                        </svg>
+                        <span data-i18n="nav.dataAnalytics">Analytics</span>
                     </button>
                     <button class="nav-item" data-nav="notebook" onclick="window.open('/notebook', '_blank')" aria-label="Notebook IDE" title="Notebook">
                         <svg class="nav-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">

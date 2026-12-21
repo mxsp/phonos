@@ -789,6 +789,7 @@
                 <header class="mv-topbar" role="toolbar" aria-label="3D Visualizer Toolbar">
                     <div class="mv-topbar-group">
                         <button type="button" class="mv-btn mv-btn-primary" id="mol-vis-hud-add-file" title="Add or load structure from Project, PC, or RCSB PDB">+ Add file</button>
+                        <button type="button" class="mv-btn" id="mv-analytics" title="Analyze the primary structure as a table">Analytics ↗</button>
                         <input type="file" id="mol-vis-add-structure-input" accept=".pdb,.ent,.cif,.mmcif,.sdf,.mol,.mol2" multiple style="display:none;">
                         <div class="mv-struct-badge" id="mv-struct-badge" title="Active structure">
                             <span class="mv-struct-name" id="mol-vis-file-info">No file selected</span>
@@ -1837,6 +1838,10 @@
                 e.currentTarget.classList.toggle('active', on);
             });
             document.getElementById('mv-shortcuts-btn')?.addEventListener('click', () => this.openShortcutsModal());
+            document.getElementById('mv-analytics')?.addEventListener('click', () => {
+                const state = views.molecularVisualizerState;
+                global.PhonosAnalytics.fromViewer(state.currentStructureText, state.currentStructureName);
+            });
             document.getElementById('mol-vis-hud-add-file')?.addEventListener('click', () => views.openMolVisAddStructureModal('project'));
             views.syncMolVisMapControls();
             document.getElementById('mol-vis-dock-diagram-btn')?.addEventListener('click', () => views.toggleMolVisDiagramDock());

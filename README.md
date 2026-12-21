@@ -1,7 +1,7 @@
 # Phonos — Self-Hosted Molecular Discovery, 3D Structure & Bio-AI Workbench
 
 > [!CAUTION]
-> **ACTIVE BETA RELEASE (`v2.0.005`) — STILL IN DEVELOPMENT:** Phonos is still a beta release and has many known issues, rough edges, and breaking changes that are actively being worked on. Expect bugs and incomplete features.
+> **ACTIVE BETA RELEASE (`v2.0.006`) — STILL IN DEVELOPMENT:** Phonos is still a beta release and has many known issues, rough edges, and breaking changes that are actively being worked on. Expect bugs and incomplete features.
 
 > **Research Use Only (RUO):** Phonos and all computational outputs are strictly for **non-clinical research and educational use** — never for clinical diagnosis, patient treatment, or unvalidated wet-lab synthesis. See [DISCLAIMER.md](./DISCLAIMER.md) and [THIRD_PARTY_LICENSES.md](./THIRD_PARTY_LICENSES.md) (note: upstream NVIDIA MolMIM endpoints are restricted to non-commercial R&D).  
 > **License:** Source-available for **non-commercial academic, personal, and research use** under the **Phonos Non-Commercial Source License v1.0** — see [LICENSE](./LICENSE). Copyright (c) 2026 [FyreFlySystems GbR](https://fyreflysystems.de).
@@ -367,6 +367,7 @@ Phonos eliminates mandatory SMTP mail-server setup while maintaining defense-in-
 
 ## Interactive 3D Viewer, Stateful Notebook, Copilot & Phonos Shell
 
+- **[Analytics and worksheets](./docs/analytics.md)** — Open **Tools → Analytics** to explore measurements, segment images or FASTA sequences, and plot molecular tables. Copy a selection to a worksheet or paste a range from Excel to calculate statistics and export results.
 - **Mol\* 3D Molecular Workspace & Domain Output Viewers (`static/js/phonos_viewer.js`)**: Renders `.pdb`, `.mmcif`/`.cif`, `.sdf`, and `.mol2` predictions with AlphaFold/ESMFold `pLDDT` confidence coloring, binding-pocket focus, Ångström distance measurements (`M`), structure comparison, coordinate export (`D`), and 1-click snapshot sharing to Pandora (`A`), alongside rich interactive viewers for AlphaGenome regulatory tracks, Arc Evo 2 sequences, ProteinMPNN backbone/sequence runs, and custom model outputs.
 - **Stateful Notebook IDE & Kernel Console (`docs/notebook_ide.md`)**: Runs Python scripts and `phonos_lib` (`get_project`, `ModelManager`, `FileManager`) with serialized per-session execution, live interactive kernel console sharing session state, 500-event output buffering across tab reloads, inline 3D molecule rendering, optional Docker sandbox kernels, and Wolfram Language cell evaluation.
 - **Phonos Pandora / Discovery Copilot (`docs/agent-lab.md`)**: Right-hand assistant sidebar (`Ctrl+Shift+A`) and full `/agent` lab workspace with 100+ typed tools, RDKit ADMET/QED checks, saturation mutagenesis scanning, admin LLM allowlists & custom model aliases, reversible write audit log, and compare-and-set execution history.

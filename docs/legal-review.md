@@ -12,11 +12,15 @@ This is an engineering review for a German hosted service and independent instal
 
 Scope covers the Phonos checkout based on c9479c8. This review covers public notices, selected provider terms and account registration. It does not certify the hosted service, its contracts or every package in a built image.
 
-## Before opening the preview to others
+## Independent installations
 
-1. **NVIDIA access.** Obtain the agreement attached to the actual hosted account. Check whether third parties may submit work through the preview, even if access is free. If that right is unclear, withhold shared access pending confirmation. Verify MolMIM and GenMol separately. A disclaimer cannot supply permission.
+Review the operator’s own endpoints, agreements and notices. A privately operated NIM endpoint and an NVIDIA-hosted API can have different terms and data recipients. Repository users receive no access to the internal preview. Verify any external processing before describing an installation as local-only.
+
+## Internal testing at preview.fyreflysystems.de
+
+1. **NVIDIA access.** The preview is for authorized internal testing only. Confirm access controls separately from the notice. Check the actual provider agreement for internal evaluation rights and authorized personnel. Verify MolMIM and GenMol separately. A disclaimer cannot supply permission.
 2. **Google access.** Confirm the Gemini tier, jurisdiction, permitted audience and data reuse rules. Verify AlphaGenome eligibility independently. Review AlphaFold 3 organization eligibility, parameter custody and output restrictions. Check a distributed result for the required attribution, notices and modification history. See [the disclaimer](../DISCLAIMER.md).
-3. **Privacy and contracts.** Compare the [hosted terms](https://fyreflysystems.de/scientific/terms/#phonos) and [privacy policy](https://fyreflysystems.de/scientific/privacy/#phonos) against the actual provider list, controller details, retention, transfer safeguards, legal bases, user rights and deletion channels. Include Google sign-in, CDNs, proxies, AI gateways and downstream recipients. Have German counsel review these points and any consumer, liability or paid-plan clauses. Neither external page was accessible during this review.
+3. **Privacy and contracts.** Compare the [hosted terms](https://fyreflysystems.de/scientific/terms/#phonos) and [privacy policy](https://fyreflysystems.de/scientific/privacy/#phonos) against the actual provider list, controller details, retention, transfer safeguards, legal bases, user rights and deletion channels. Include Google sign-in, CDNs, proxies, AI gateways and downstream recipients. Have German counsel review these points and the applicable internal testing conditions. Neither external page was accessible during this review.
 4. **Acceptance.** Google registration now requires affirmative acceptance. Existing accounts are unchanged. Determine which accounts need prospective acceptance and retain the accepted text and revision with the timestamp. A timestamp alone cannot demonstrate which terms were displayed. Keep optional privacy consent separate from contract acceptance.
 5. **Distribution.** Record image digests, lockfile versions and all bundled assets for the release. Match them to [third-party notices](../THIRD_PARTY_LICENSES.md), preserve upstream license texts, and check corresponding-source obligations. Review the Redis server version separately from redis-py. Resolve entries marked “verify” before distributing affected components.
 

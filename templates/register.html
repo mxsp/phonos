@@ -243,8 +243,12 @@
             <header class="brand-header">
                 <a href="{{ url_for('index') }}" class="brand-name" style="text-decoration: none;" data-i18n="common.phonos">Phonos</a>
             </header>
+            {% from 'partials/_deployment.html' import hosted, internal_preview, preview_notice with context %}
+            {{ preview_notice(lang|default(user_language|default('en'))) }}
 
-            {% if trusted_tester_mode %}
+            {% if internal_preview %}
+            <h1>{{ 'Internes Testkonto' if lang|default(user_language|default('en')) == 'de' else 'Internal test account' }}</h1>
+            {% elif trusted_tester_mode %}
             <div style="margin-bottom: 1.5rem;">
                 <h1 style="font-size: 1.5rem; margin-bottom: 0.5rem;" data-i18n="register.trustedTesterTitle">Apply for Early Access</h1>
                 <p style="color: var(--color-text-muted); font-size: 0.9rem; line-height: 1.5;" data-i18n="register.trustedTesterIntro">Phonos is currently open through the Trusted Tester Program. Create your account below, then tell us what you'd like to test — we review applications and email you the result.</p>

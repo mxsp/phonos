@@ -128,6 +128,8 @@
             <div class="card-body">
                 <h1 style="margin-bottom: var(--space-4);">Third-Party Licenses &amp; Attributions</h1>
                 <p>Selected components and optional services. For your release, also check the <a href="https://github.com/mxsp/phonos/blob/main/THIRD_PARTY_LICENSES.md">THIRD_PARTY_LICENSES.md</a>.</p>
+                {% from 'partials/_deployment.html' import hosted, internal_preview, preview_notice with context %}
+                {{ preview_notice(lang) }}
                 {% include 'partials/_provider_notice.html' %}
 
                 <h2 style="margin: var(--space-6) 0 var(--space-4);">AI/ML Models</h2>
@@ -339,7 +341,7 @@
                 <div class="legal-section">
                     <h3 style="margin-bottom: var(--space-3);">
                         MolMIM
-                        <span class="badge badge-warning">Research Preview only</span>
+                        <span class="badge badge-warning">Research and development only</span>
                     </h3>
                     <p class="text-secondary" style="margin-bottom: var(--space-3);">
                         <strong>Description:</strong> Molecule generation and optimization

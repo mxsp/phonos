@@ -204,8 +204,9 @@
     <div id="disclaimer-modal">
         <div class="disclaimer-content">
             <h3 class="disclaimer-title" data-i18n="register.importantNotice">Important Notice</h3>
+            {% from 'partials/_deployment.html' import hosted, internal_preview, preview_notice with context %}
+            {{ preview_notice(user_language|default('en')) }}
             <p class="disclaimer-text" data-i18n="register.disclaimerText">
-                <strong>Phonos is a Research Preview.</strong> This service is not legally binding, provides no warranties, and is intended for authorized research use only.
                 AI predictions may be inaccurate. Always verify results experimentally.
             </p>
             <button id="disclaimer-accept" class="disclaimer-btn" data-i18n="register.iUnderstand">I Understand</button>

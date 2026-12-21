@@ -62,7 +62,7 @@ def test_provider_notices(host, lang, heading):
         for path in ("/terms-of-service", "/licenses"):
             body = read(path)
             assert heading in body
-            assert body.count('id="research-preview"') == 1
+            assert body.count('id="provider-terms"') == 1
             for marker in ("NVIDIA NIM", "MolMIM", "ai.google.dev/gemini-api/terms",
                            "alphagenome/model-terms", "OUTPUT_TERMS_OF_USE.md", "OpenRouter"):
                 assert marker in body
@@ -72,7 +72,7 @@ def test_provider_notices(host, lang, heading):
                 assert "for all AI/ML models" not in body
                 assert "für alle KI/ML-Modelle" not in body
         privacy = read("/datenschutz")
-        assert f"/licenses?lang={lang}#research-preview" in privacy
+        assert f"/licenses?lang={lang}#provider-terms" in privacy
         assert "Google" in privacy and "policies.google.com/privacy" in privacy
 
 
@@ -122,3 +122,29 @@ def test_returning_google_user_can_sign_in_without_registration(monkeypatch):
         info = {"google_id": "test", "email": "test@example.org"}
         assert oauth._handle_google_user(info, is_register=False) == "existing"
         assert not db.commit.called
+
+
+@pytest.mark.parametrize("host,internal", [
+    ("preview.fyreflysystems.de", True),
+    ("app.fyreflysystems.de", False),
+    ("independent.example", False),
+    ("preview.fyreflysystems.de.example", False),
+])
+@pytest.mark.parametrize("lang", ["en", "de"])
+def test_internal_preview_scope(host, internal, lang):
+    from flask import render_template
+    for template in ("login.html", "register.html", "register_success.html"):
+        with app.test_request_context("/", base_url="https://" + host):
+            body = render_template(template, lang=lang, user_language=lang, trusted_tester_mode=True)
+            assert ('class="internal-preview-notice"' in body) == internal
+            if internal:
+                assert "Apply for Early Access" not in body
+    with app.test_client() as client:
+        for path in ("/terms-of-service", "/licenses", "/datenschutz", "/impressum"):
+            response = client.get(path, query_string={"lang": lang}, base_url="https://" + host)
+            assert response.status_code == 200
+            body = response.get_data(as_text=True)
+            assert ('class="internal-preview-notice"' in body) == internal
+            if path in ("/terms-of-service", "/licenses"):
+                assert ("selbst betriebenen NIM-Endpunkten" if lang == "de"
+                        else "independently operated NIM endpoints") in body

@@ -8,7 +8,7 @@
     "retry": "Erneut versuchen",
     "optionalParen": "(optional)",
     "phonos": "Phonos",
-    "version": "v2.5.1 Research Preview",
+    "version": "v2.5.1",
     "loading": "Laden...",
     "error": "Fehler",
     "success": "Erfolgreich",
@@ -296,7 +296,7 @@
   "landing": {
     "title": "Phonos",
     "subtitle": "Biologische Sequenzen in Stunden statt Monaten in umsetzbare Erkenntnisse umwandeln. Die Cloud-Plattform für Proteinstruktur-Vorhersage, Design und Docking.",
-    "previewNote": "Research Preview. Zugang auf Antrag.",
+    "previewNote": "Nur für Forschungszwecke.",
     "tableTitle": "Modelle in dieser Preview",
     "colTask": "Aufgabe",
     "colModel": "Modell",
@@ -1141,10 +1141,10 @@
     "exportData": "Daten exportieren",
     "yourData": "Ihre Daten & Rechte",
     "dataStored": "Profil, Projekte, Aufträge, Dateien, API-Schlüssel",
-    "dataProcessing": "Eigener Server in Deutschland (Anwendung, Datenbank, Dateien) · Cloudflare (Netzzugang) · NVIDIA DGX Cloud, USA (Modellberechnungen während der Research Preview) · Stripe (Zahlungen) · IONOS (E-Mail)",
+    "dataProcessing": "Die Verarbeitung hängt vom Betreiber und den genutzten Diensten ab. Beachten Sie die Datenschutzhinweise dieser Installation.",
     "dataRights": "Auskunft (Art. 15), Berichtigung (Art. 16), Löschung (Art. 17), Einschränkung (Art. 18), Übertragbarkeit (Art. 20), Widerspruch (Art. 21)",
     "retention": "Speicherdauer:",
-    "dataRetention": "Kontodaten bis zur Löschung, Logs 90 Tage, Abrechnung 10 Jahre",
+    "dataRetention": "Fragen Sie den Betreiber nach Speicherfristen für Kontodaten, Protokolle und Sicherungskopien.",
     "consent": "Einwilligung:",
     "rightToWithdraw": "Recht auf Widerruf der Einwilligung jederzeit (Art. 7(3) DSGVO)",
     "complaint": "Beschwerde:",
@@ -3018,7 +3018,7 @@
     "successMessage": "Wir haben Ihnen eine E-Mail zur Bestätigung gesendet. Klicken Sie innerhalb von 24 Stunden auf den Link darin, um Ihr Konto anzulegen.",
     "goToLogin": "Zur Anmeldung",
     "importantNotice": "Wichtiger Hinweis",
-    "disclaimerText": "⚠️ Phonos ist eine Research Preview. Dieser Dienst ist nicht rechtlich bindend, bietet keine Garantien und ist ausschließlich für autorisierte Forschungszwecke bestimmt. KI-Vorhersagen können ungenau sein. Überprüfen Sie Ergebnisse stets experimentell.",
+    "disclaimerText": "Nur für Forschungszwecke. Vorhersagen können fehlerhaft sein und eignen sich nicht für klinische Entscheidungen.",
     "iUnderstand": "Verstanden",
     "switchLanguage": "Sprache wechseln",
     "metaDescription": "Prüfen Sie Ihre E-Mails, um Ihr Phonos-Konto zu bestätigen.",
@@ -3067,12 +3067,12 @@
   },
   "submitJob": {
     "researchPreviewBadge": {
-      "label": "Research Preview",
-      "tooltip": "Dieses Modell ist eine Research Preview: Vorhersagen dienen nur Forschungszwecken."
+      "label": "Anbieterbedingungen",
+      "tooltip": "Bedingungen für Endpunkte und Modelllizenzen prüfen."
     },
     "researchPreviewNote": {
-      "title": "Research-Preview-Modell",
-      "body": "Dies ist ein Research-Preview-Modell. Vorhersagen können ungenauer sein und sollten experimentell überprüft werden."
+      "title": "Nur für Forschungszwecke",
+      "body": "Vorhersagen können fehlerhaft sein. Beachten Sie die Modellbedingungen."
     }
   },
   "models": {
@@ -3090,7 +3090,7 @@
     "retiredNoticeNoRepl": "{name} wurde eingestellt.",
     "unavailable": "Nicht verfügbar",
     "unavailableHint": "Modelle, die offline oder eingestellt sind",
-    "researchPreviewHosted": "Die Modelle dieser Research Preview laufen bei {providers}.",
+    "researchPreviewHosted": "Zu den aufgeführten Anbietern dieser Installation gehören {providers}.",
     "researchPreviewTail": "Verfügbarkeit, Leistung und Ergebnisse können sich ohne Vorankündigung ändern."
   },
   "iotBuilder": {

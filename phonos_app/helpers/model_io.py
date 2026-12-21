@@ -100,6 +100,7 @@ MODEL_INPUT_KINDS: Dict[str, tuple] = {
     'alphagenome':            (KIND_NUCLEOTIDE,),
     'dnabert2':               (KIND_NUCLEOTIDE,),
     'nucleotide-transformer': (KIND_NUCLEOTIDE,),
+    'segmentnt':              (KIND_NUCLEOTIDE,),               # SegmentNT per-base annotation
     'msa-search':             (KIND_PROTEIN,),
     'amplify':                (KIND_PROTEIN,),
     'esm2':                   (KIND_PROTEIN,),

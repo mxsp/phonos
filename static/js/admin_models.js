@@ -161,6 +161,7 @@ window.HubModels = function (util) {
         alphagenome: ['AGENOME', 'blue', 'dna'],
         dnabert2: ['DNAB2', 'orange', 'dna'],
         'nucleotide-transformer': ['NT-V2', 'red', 'dna'],
+        segmentnt: ['SEGNT', 'red', 'dna'],
         esm2: ['ESM-2', 'indigo', 'align'],
         amplify: ['AMPLIFY', 'indigo', 'align'],
         prott5: ['PROTT5', 'blue', 'align'],
@@ -792,9 +793,18 @@ window.HubModels = function (util) {
 
     function resourceBlock(m) {
         const need = m.cpu_ram_gb || m.min_ram_gb || 4;
+        const recGpu = m.recommended_gpu_ram_gb || 0;
+        const cloudGpu = m.cloud_gpu_ram_gb || 0;
+        const placeholder = recGpu
+            ? T('hub.models.memAutoRec', 'Automatic (Recommended: {gb} GB for large complexes)', { gb: recGpu })
+            : T('hub.models.memAuto', 'Automatic (about {gb} GB on CPU)', { gb: need });
+        const recHint = recGpu
+            ? `<small class="ml-muted" id="md-memory-rec" style="display:block;margin-top:4px">${esc(T('hub.models.memRecommendation', 'Recommendation: {gb} GB RAM for large complexes (1,000–2,000 residues) on GPU. Leave blank for automatic safe limit (cloud GPUs auto-allocate {cloud} GB) or set a custom value.', { gb: recGpu, cloud: cloudGpu || recGpu }))} <button type="button" class="btn btn-secondary btn-sm" style="margin-left:6px;padding:1px 8px;font-size:11px" onclick="document.getElementById('md-memory').value=${Number(recGpu)}">${esc(T('hub.models.useRec', 'Use {gb} GB', { gb: recGpu }))}</button></small>`
+            : '';
         return `<fieldset class="ml-options"><legend>${esc(T('hub.models.resources', 'Resources and safety'))}</legend>
             <div class="aa-field hub-field"><label class="form-label" for="md-memory">${esc(T('hub.models.memLimit', 'Memory limit (GB)'))}</label>
-            <input type="number" class="form-input" id="md-memory" min="1" max="2048" step="1" placeholder="${esc(T('hub.models.memAuto', 'Automatic (about {gb} GB on CPU)', { gb: need }))}">
+            <input type="number" class="form-input" id="md-memory" min="1" max="2048" step="1" placeholder="${esc(placeholder)}">
+            ${recHint}
             <small class="ml-muted">${esc(T('hub.models.memHelp', 'The container can never use more than this, and never swap. Phonos keeps part of the machine’s RAM free for the system and refuses a model that does not fit, instead of letting it freeze the computer.'))}</small></div>
             </fieldset>${deployStartBlock(m)}`;
     }

@@ -42,7 +42,7 @@ except ImportError:  # pragma: no cover
 
 WORKER_TYPE = "chai1"
 JOB_RESULTS_QUEUE = "queue:job_results"
-MAX_SEQUENCE_LENGTH = 1500
+MAX_SEQUENCE_LENGTH = 2000
 
 logger = logging.getLogger(__name__)
 WORKER_BASE_DIR = Path(__file__).resolve().parent

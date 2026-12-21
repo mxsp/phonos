@@ -642,3 +642,78 @@
         border: 2px solid currentColor;
     }
 }
+
+/* ==================== Editable preview (FASTA / sequence / text) ==================== */
+.fup-editor {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2, 8px);
+}
+
+.fup-editor-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2, 8px);
+    flex-wrap: wrap;
+}
+
+.fup-editor-status {
+    font-size: var(--text-sm, 13px);
+    font-weight: 600;
+    color: var(--color-text-primary);
+}
+
+.fup-editor-status.edited {
+    color: var(--color-accent);
+}
+
+.fup-editor-status.error {
+    color: var(--color-danger, #ef4444);
+}
+
+.fup-editor-actions {
+    display: flex;
+    gap: 6px;
+}
+
+.fup-editor-label {
+    font-size: var(--text-xs, 12px);
+    color: var(--color-text-secondary);
+}
+
+.fup-editor-text {
+    width: 100%;
+    min-height: 120px;
+    max-height: 360px;
+    resize: vertical;
+    font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+    font-size: 0.85rem;
+    line-height: 1.45;
+    white-space: pre;
+    overflow: auto;
+}
+
+.fup-editor-text[aria-invalid="true"] {
+    border-color: var(--color-danger, #ef4444);
+}
+
+.fup-editor-records {
+    margin: 0;
+    padding: 0 0 0 1.6em;
+    max-height: 160px;
+    overflow: auto;
+    font-size: var(--text-xs, 12px);
+    color: var(--color-text-secondary);
+}
+
+.fup-editor-records li {
+    padding: 2px 0;
+}
+
+.fup-editor-records .fup-rec-name {
+    font-family: var(--font-mono, ui-monospace, monospace);
+    color: var(--color-text-primary);
+    margin-right: 8px;
+    overflow-wrap: anywhere;
+}

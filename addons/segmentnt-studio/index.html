@@ -1,0 +1,443 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SegmentNT Studio</title>
+<script src="/addons/sdk/phonos-addon.js"></script>
+<style>
+  :root { color-scheme: dark light; }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 18px; font: 13px/1.5 system-ui, sans-serif;
+         background: var(--ph-bg, #0f1115); color: var(--ph-text, #e6e8eb); }
+  h1 { font-size: 17px; margin: 0; }
+  h2 { font-size: 13px; margin: 0 0 8px; text-transform: uppercase; letter-spacing: .05em; color: var(--ph-muted, #8b93a1); }
+  .muted { color: var(--ph-muted, #8b93a1); }
+  .head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .pill { display: inline-flex; align-items: center; gap: 6px; padding: 2px 10px; border-radius: 999px; font-size: 12px;
+          border: 1px solid var(--ph-border, #2a2f3a); background: var(--ph-card, #171a21); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: #8b93a1; }
+  .pill[data-state="ready"] .dot { background: #34d399; }
+  .pill[data-state="loading"] .dot { background: #fbbf24; }
+  .pill[data-state="offline"] .dot { background: #f87171; }
+  .grid { display: grid; grid-template-columns: 1fr 300px; gap: 16px; margin-top: 14px; }
+  @media (max-width: 820px) { .grid { grid-template-columns: 1fr; } }
+  .panel { background: var(--ph-card, #171a21); border: 1px solid var(--ph-border, #2a2f3a); border-radius: 10px; padding: 12px 14px; }
+  textarea, input[type="number"], input[type="text"] { width: 100%; font: inherit; color: inherit; background: var(--ph-elevated, #0f1115);
+         border: 1px solid var(--ph-border, #2a2f3a); border-radius: 8px; padding: 8px 10px; }
+  textarea { min-height: 170px; font-family: ui-monospace, Consolas, monospace; font-size: 12px; resize: vertical; }
+  label { display: block; font-weight: 600; margin: 10px 0 4px; }
+  input[type="range"] { width: 100%; }
+  button { font: inherit; border-radius: 8px; padding: 7px 12px; cursor: pointer; border: 1px solid var(--ph-border, #2a2f3a);
+           background: var(--ph-elevated, #20242d); color: inherit; }
+  button.primary { background: var(--ph-accent, #f43f5e); border-color: transparent; color: #fff; font-weight: 600; width: 100%; margin-top: 12px; }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px solid var(--ph-accent, #f43f5e); outline-offset: 2px; }
+  .bad { color: #f87171; }
+  .ok { color: #34d399; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  #results { margin-top: 18px; }
+  #plotwrap { position: relative; overflow-x: auto; }
+  svg text { font: 11px system-ui, sans-serif; fill: var(--ph-text-secondary, #b4bac5); }
+  #readout { min-height: 20px; margin: 6px 0; font-size: 12px; }
+  .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 8px 0; }
+  .legend label { display: inline-flex; align-items: center; gap: 6px; margin: 0; font-weight: 400; cursor: pointer; }
+  .swatch { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
+  table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+  th, td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--ph-border, #2a2f3a); }
+  th { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--ph-muted, #8b93a1); }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+</style>
+</head>
+<body>
+<div class="head">
+  <h1>SegmentNT Studio</h1>
+  <span class="pill" id="pill" data-state="unknown"><span class="dot"></span><span id="pilltext">Checking the model...</span></span>
+</div>
+<div class="muted" id="sub">Loading...</div>
+
+<div class="grid">
+  <div>
+    <label for="seq" style="margin-top:0">DNA sequence (plain or FASTA, first record)</label>
+    <textarea id="seq" spellcheck="false" placeholder="Paste a genomic region of a few kilobases, for example a gene with its flanks.&#10;Letters A, C, G, T only; N bases are not supported."></textarea>
+    <div class="muted" id="summary" aria-live="polite"></div>
+  </div>
+  <div class="panel">
+    <label for="thr" style="margin-top:0">Probability threshold: <span id="thrval">0.50</span></label>
+    <input id="thr" type="range" min="0.05" max="0.95" step="0.05" value="0.5">
+    <div class="muted">A base belongs to an element at or above this probability.</div>
+    <label for="minlen">Minimum segment length (bases)</label>
+    <input id="minlen" type="number" min="1" max="10000" step="1" value="1">
+    <label for="jobname">Job name (optional)</label>
+    <input id="jobname" type="text" maxlength="120" placeholder="SegmentNT annotation">
+    <button class="primary" id="run" disabled>Annotate sequence</button>
+    <div class="muted" id="hint" style="margin-top:8px" aria-live="polite"></div>
+    <div class="muted" style="margin-top:8px">Every run is saved to the project as a job, with JSON, CSV and BED files. Non-commercial research use only.</div>
+  </div>
+</div>
+
+<section id="results" hidden>
+  <h2>Result</h2>
+  <div id="resultsum" class="muted" aria-live="polite"></div>
+  <div class="row" style="margin:8px 0">
+    <button id="zin" type="button" aria-label="Zoom in">+</button>
+    <button id="zout" type="button" aria-label="Zoom out">&minus;</button>
+    <button id="pl" type="button" aria-label="Pan left">&larr;</button>
+    <button id="pr" type="button" aria-label="Pan right">&rarr;</button>
+    <button id="zreset" type="button">Show all</button>
+    <span class="muted" id="viewinfo"></span>
+    <span style="flex:1"></span>
+    <button id="exp-csv" type="button">CSV</button>
+    <button id="exp-bed" type="button">BED</button>
+    <button id="exp-json" type="button">JSON</button>
+    <button id="openjob" type="button" hidden>Open job</button>
+  </div>
+  <div id="legend" class="legend" role="group" aria-label="Elements to show"></div>
+  <div id="plotwrap"><svg id="plot" role="img" aria-labelledby="plottitle"><title id="plottitle">Per-base probability of each genomic element</title></svg></div>
+  <div class="muted">Drag across the tracks to zoom in. The bars on top of each track are the called segments.</div>
+  <div id="readout" aria-live="off"></div>
+  <h2 style="margin-top:14px">Segments</h2>
+  <div id="segnote" class="muted"></div>
+  <table id="segtable">
+    <thead><tr><th>Element</th><th class="num">Start</th><th class="num">End</th><th class="num">Length</th><th class="num">Mean prob.</th><th></th></tr></thead>
+    <tbody></tbody>
+  </table>
+</section>
+
+<script>
+'use strict';
+const LABELS = {
+  protein_coding_gene: 'Protein-coding gene', lncRNA: 'lncRNA', '5UTR': "5′ UTR", '3UTR': "3′ UTR", exon: 'Exon',
+  intron: 'Intron', splice_acceptor: 'Splice acceptor', splice_donor: 'Splice donor',
+  promoter_Tissue_specific: 'Promoter (tissue-specific)', promoter_Tissue_invariant: 'Promoter (invariant)',
+  enhancer_Tissue_specific: 'Enhancer (tissue-specific)', enhancer_Tissue_invariant: 'Enhancer (invariant)',
+  'CTCF-bound': 'CTCF-bound site', polyA_signal: 'polyA signal'
+};
+const COLORS = {
+  protein_coding_gene: '#60a5fa', lncRNA: '#818cf8', '5UTR': '#38bdf8', '3UTR': '#2dd4bf', exon: '#3b82f6', intron: '#94a3b8',
+  splice_acceptor: '#fbbf24', splice_donor: '#f59e0b', promoter_Tissue_specific: '#f472b6', promoter_Tissue_invariant: '#ec4899',
+  enhancer_Tissue_specific: '#a78bfa', enhancer_Tissue_invariant: '#8b5cf6', 'CTCF-bound': '#34d399', polyA_signal: '#fb923c'
+};
+const MAX_ROWS = 400;
+const $ = (id) => document.getElementById(id);
+const NS = 'http://www.w3.org/2000/svg';
+
+let canRun = false, modelState = 'unknown', busy = false;
+let result = null, view = [0, 1], hidden = new Set(), savedJob = null, seqName = 'sequence';
+
+function label(f) { return LABELS[f] || f; }
+function color(f) { return COLORS[f] || '#94a3b8'; }
+function fmt(n) { return Number(n).toLocaleString('en-US'); }
+
+function el(name, attrs, text) {
+  const e = document.createElementNS(NS, name);
+  for (const k in attrs || {}) e.setAttribute(k, attrs[k]);
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+function parseSeq(text) {
+  let name = 'sequence';
+  const lines = text.split(/\r?\n/);
+  const keep = [];
+  let seen = false;
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line) continue;
+    if (line.startsWith('>')) {
+      if (seen) break;            // only the first record
+      seen = true; name = line.slice(1).trim().split(/\s+/)[0] || name; continue;
+    }
+    keep.push(line);
+  }
+  const seq = keep.join('').replace(/\s+/g, '').toUpperCase().replace(/U/g, 'T');
+  return { name, seq };
+}
+
+function checkSeq() {
+  const { seq } = parseSeq($('seq').value);
+  const s = $('summary');
+  let ok = false;
+  if (!seq) { s.textContent = ''; }
+  else if (/[^ACGT]/.test(seq)) {
+    const bad = (seq.match(/[^ACGT]/g) || []).length;
+    s.className = 'bad'; s.textContent = `${fmt(seq.length)} characters, ${fmt(bad)} are not A, C, G or T. N bases are not supported.`;
+  } else {
+    s.className = 'ok'; s.textContent = `${fmt(seq.length)} bases, all valid.`; ok = true;
+  }
+  updateRun(ok);
+  return ok ? seq : null;
+}
+
+function updateRun(seqOk) {
+  if (seqOk === undefined) seqOk = !!checkSeqQuiet();
+  const run = $('run');
+  run.disabled = busy || !seqOk || !canRun || modelState === 'offline';
+  const hint = $('hint');
+  const block = !canRun ? 'Your role in this project does not allow running jobs.'
+    : modelState === 'offline' ? 'The SegmentNT server is not reachable. Ask an admin to deploy it in the Model Library.'
+    : modelState === 'loading' ? 'The model is still loading. A run waits for it.' : '';
+  if (block) { hint.className = 'muted'; hint.textContent = block; }
+  else if (BLOCKS.includes(hint.textContent)) hint.textContent = '';  // never wipe a run's own message
+  if (block && !BLOCKS.includes(block)) BLOCKS.push(block);
+}
+const BLOCKS = [];
+function checkSeqQuiet() { const { seq } = parseSeq($('seq').value); return seq && !/[^ACGT]/.test(seq); }
+
+async function refreshStatus() {
+  try {
+    const st = await phonos.api.get('/segmentnt/status');
+    modelState = st.state || 'offline';
+    $('pill').dataset.state = modelState;
+    $('pilltext').textContent = modelState === 'ready' ? 'Model ready' : modelState === 'loading' ? 'Model loading' : 'Model offline';
+    $('pill').title = st.message || '';
+  } catch (e) {
+    modelState = 'unknown';
+    $('pill').dataset.state = 'unknown';
+    $('pilltext').textContent = 'Model status unknown';
+  }
+  updateRun();
+}
+
+async function run() {
+  const seq = checkSeq();
+  if (!seq) return;
+  busy = true; updateRun(true);
+  const parsed = parseSeq($('seq').value);
+  seqName = ($('jobname').value.trim() || parsed.name || 'sequence');
+  const started = Date.now();
+  const hint = $('hint');
+  hint.className = 'muted';
+  hint.textContent = 'Starting...';
+  try {
+    const first = await phonos.api.post('/segmentnt/start', {
+      sequence: seq, threshold: Number($('thr').value), min_length: Number($('minlen').value) || 1,
+      job_name: $('jobname').value.trim() || (parsed.name !== 'sequence' ? `SegmentNT ${parsed.name}` : '')
+    });
+    let state = first;
+    while (true) {
+      await new Promise((r) => setTimeout(r, 2000));
+      state = await phonos.api.get('/segmentnt/run/' + encodeURIComponent(first.job_id));
+      if (state.status === 'completed' || state.status === 'failed') break;
+      hint.textContent = `Running... ${Math.round((Date.now() - started) / 1000)} s`;
+      if (Date.now() - started > 3600e3) throw new Error('Timed out after one hour. The job may still finish; check the Jobs page.');
+    }
+    if (state.status === 'failed') throw new Error(state.error || 'SegmentNT failed.');
+    savedJob = state.job_id;
+    show(state.result);
+    hint.className = 'ok';
+    hint.textContent = `Done in ${Math.round(state.elapsed_sec || (Date.now() - started) / 1000)} s. Saved to the project as a job.`;
+  } catch (e) {
+    hint.className = 'bad';
+    hint.textContent = e && e.message ? e.message : 'The run failed.';
+  } finally {
+    busy = false; updateRun();
+  }
+}
+
+function show(r) {
+  result = r; view = [0, r.length]; hidden = new Set();
+  $('results').hidden = false;
+  const n = (r.segments || []).length;
+  $('resultsum').textContent = `${fmt(r.length)} bases, ${fmt(n)} segments at threshold ${r.threshold}` +
+    (r.padded_nt ? ` (the model padded the end with ${r.padded_nt} bases; they are not shown)` : '') + `. Model: ${r.model}.`;
+  $('openjob').hidden = !savedJob;
+  buildLegend();
+  draw();
+  buildTable();
+  $('results').scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+function buildLegend() {
+  const box = $('legend');
+  box.textContent = '';
+  const counts = {};
+  (result.segments || []).forEach((s) => { counts[s.feature] = (counts[s.feature] || 0) + 1; });
+  (result.features || []).forEach((f) => {
+    const l = document.createElement('label');
+    const cb = document.createElement('input');
+    cb.type = 'checkbox'; cb.checked = true;
+    cb.onchange = () => { if (cb.checked) hidden.delete(f); else hidden.add(f); draw(); buildTable(); };
+    const sw = document.createElement('span'); sw.className = 'swatch'; sw.style.background = color(f);
+    l.append(cb, sw, document.createTextNode(`${label(f)} (${counts[f] || 0})`));
+    box.appendChild(l);
+  });
+}
+
+function niceStep(raw) {
+  const p = Math.pow(10, Math.floor(Math.log10(Math.max(raw, 1))));
+  for (const m of [1, 2, 5, 10]) if (m * p >= raw) return m * p;
+  return 10 * p;
+}
+
+function draw() {
+  if (!result) return;
+  const svg = $('plot');
+  svg.textContent = '';
+  svg.appendChild(el('title', { id: 'plottitle' }, 'Per-base probability of each genomic element'));
+  const feats = (result.features || []).filter((f) => !hidden.has(f));
+  const LABEL_W = 170, PAD = 12, ROW = 34, AXIS = 30;
+  const W = Math.max(520, $('plotwrap').clientWidth);
+  const plotW = W - LABEL_W - PAD;
+  const H = AXIS + feats.length * ROW + 6;
+  svg.setAttribute('width', W); svg.setAttribute('height', H); svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  const [vs, ve] = view, span = ve - vs;
+  const xOf = (pos0) => LABEL_W + ((pos0 - vs) / span) * plotW;
+
+  // axis
+  const step = niceStep(span / 8);
+  svg.appendChild(el('line', { x1: LABEL_W, x2: LABEL_W + plotW, y1: AXIS - 4, y2: AXIS - 4, stroke: '#64748b' }));
+  for (let t = Math.ceil((vs + 1) / step) * step; t <= ve; t += step) {
+    const x = xOf(t - 0.5);
+    svg.appendChild(el('line', { x1: x, x2: x, y1: AXIS - 8, y2: AXIS - 4, stroke: '#64748b' }));
+    svg.appendChild(el('text', { x, y: AXIS - 12, 'text-anchor': x > LABEL_W + plotW - 18 ? 'end' : 'middle' }, fmt(t)));
+  }
+
+  feats.forEach((f, i) => {
+    const y0 = AXIS + i * ROW, base = y0 + ROW - 6, h = ROW - 14;
+    svg.appendChild(el('text', { x: LABEL_W - 8, y: base - 4, 'text-anchor': 'end' }, label(f)));
+    svg.appendChild(el('line', { x1: LABEL_W, x2: LABEL_W + plotW, y1: base, y2: base, stroke: '#334155' }));
+    const thrY = base - result.threshold * h;
+    svg.appendChild(el('line', { x1: LABEL_W, x2: LABEL_W + plotW, y1: thrY, y2: thrY, stroke: '#475569', 'stroke-dasharray': '2 3' }));
+    const tr = (result.tracks || {})[f];
+    if (tr) {
+      const cols = Math.max(1, Math.min(plotW, span));
+      const cw = plotW / cols;
+      let d = `M${LABEL_W},${base}`;
+      for (let c = 0; c < cols; c++) {
+        const lo = vs + Math.floor((c * span) / cols);
+        const hi = Math.max(lo + 1, vs + Math.floor(((c + 1) * span) / cols));
+        let v = 0;
+        for (let k = lo; k < hi && k < tr.length; k++) if (tr[k] > v) v = tr[k];
+        const y = base - v * h, xa = LABEL_W + c * cw, xb = xa + cw;
+        d += `L${xa.toFixed(1)},${y.toFixed(1)}L${xb.toFixed(1)},${y.toFixed(1)}`;
+      }
+      d += `L${LABEL_W + plotW},${base}Z`;
+      svg.appendChild(el('path', { d, fill: color(f), 'fill-opacity': '0.55', stroke: color(f), 'stroke-width': '0.8' }));
+    }
+    (result.segments || []).forEach((s) => {
+      if (s.feature !== f || s.end <= vs || s.start - 1 >= ve) return;
+      const xa = Math.max(LABEL_W, xOf(s.start - 1)), xb = Math.min(LABEL_W + plotW, xOf(s.end));
+      svg.appendChild(el('rect', { x: xa, y: y0 + 2, width: Math.max(1.5, xb - xa), height: 4, fill: color(f) }));
+    });
+  });
+
+  const cross = el('line', { y1: AXIS - 4, y2: H, stroke: '#e2e8f0', 'stroke-opacity': '0.6', visibility: 'hidden', 'pointer-events': 'none' });
+  const sel = el('rect', { y: AXIS - 4, height: H - AXIS + 4, fill: '#f43f5e', 'fill-opacity': '0.18', visibility: 'hidden', 'pointer-events': 'none' });
+  const hit = el('rect', { x: LABEL_W, y: AXIS - 4, width: plotW, height: H - AXIS + 4, fill: 'transparent', style: 'cursor:crosshair' });
+  svg.append(sel, cross, hit);
+
+  const posAt = (evt) => {
+    const r = svg.getBoundingClientRect();
+    const x = Math.min(Math.max(evt.clientX - r.left - LABEL_W, 0), plotW);
+    return { x: x + LABEL_W, pos: Math.min(ve - 1, vs + Math.floor((x / plotW) * span)) };
+  };
+  let dragFrom = null;
+  hit.addEventListener('pointerdown', (e) => { hit.setPointerCapture(e.pointerId); dragFrom = posAt(e); });
+  hit.addEventListener('pointermove', (e) => {
+    const p = posAt(e);
+    cross.setAttribute('x1', p.x); cross.setAttribute('x2', p.x); cross.setAttribute('visibility', 'visible');
+    if (dragFrom) {
+      sel.setAttribute('x', Math.min(dragFrom.x, p.x)); sel.setAttribute('width', Math.abs(p.x - dragFrom.x));
+      sel.setAttribute('visibility', 'visible');
+    }
+    readout(p.pos);
+  });
+  hit.addEventListener('pointerup', (e) => {
+    const p = posAt(e);
+    if (dragFrom && Math.abs(p.x - dragFrom.x) > 4) {
+      const a = Math.min(dragFrom.pos, p.pos), b = Math.max(dragFrom.pos, p.pos) + 1;
+      setView(a, b);
+    }
+    dragFrom = null; sel.setAttribute('visibility', 'hidden');
+  });
+  hit.addEventListener('pointerleave', () => { cross.setAttribute('visibility', 'hidden'); });
+  $('viewinfo').textContent = `Bases ${fmt(vs + 1)} to ${fmt(ve)} of ${fmt(result.length)}`;
+}
+
+function readout(pos) {
+  const parts = [`Base ${fmt(pos + 1)}`];
+  const hits = (result.features || []).map((f) => [f, ((result.tracks || {})[f] || [])[pos] || 0])
+    .filter(([f, v]) => !hidden.has(f) && v >= 0.1).sort((a, b) => b[1] - a[1]).slice(0, 6);
+  parts.push(hits.length ? hits.map(([f, v]) => `${label(f)} ${v.toFixed(2)}`).join(' · ') : 'no element above 0.10');
+  $('readout').textContent = parts.join(' — ');
+}
+
+function setView(a, b) {
+  const len = result.length;
+  b = Math.min(len, Math.max(b, a + 24)); a = Math.max(0, Math.min(a, b - 24));
+  view = [a, b]; draw();
+}
+function zoom(factor) {
+  const mid = (view[0] + view[1]) / 2, half = ((view[1] - view[0]) * factor) / 2;
+  setView(Math.round(mid - half), Math.round(mid + half));
+}
+function pan(frac) {
+  const shift = Math.round((view[1] - view[0]) * frac);
+  const a = Math.max(0, Math.min(result.length - (view[1] - view[0]), view[0] + shift));
+  view = [a, a + (view[1] - view[0])]; draw();
+}
+
+function buildTable() {
+  const tbody = $('segtable').querySelector('tbody');
+  tbody.textContent = '';
+  const rows = (result.segments || []).filter((s) => !hidden.has(s.feature));
+  $('segnote').textContent = rows.length > MAX_ROWS ? `Showing the first ${MAX_ROWS} of ${fmt(rows.length)} segments. Export for the full list.` :
+    rows.length ? '' : 'No segments at this threshold. Lower it to see weaker calls.';
+  rows.slice(0, MAX_ROWS).forEach((s) => {
+    const tr = document.createElement('tr');
+    const c1 = document.createElement('td');
+    const sw = document.createElement('span'); sw.className = 'swatch'; sw.style.background = color(s.feature);
+    c1.append(sw, document.createTextNode(' ' + label(s.feature)));
+    const cells = [s.start, s.end, s.length].map((v) => { const td = document.createElement('td'); td.className = 'num'; td.textContent = fmt(v); return td; });
+    const sc = document.createElement('td'); sc.className = 'num'; sc.textContent = Number(s.score).toFixed(2);
+    const act = document.createElement('td');
+    const b = document.createElement('button'); b.type = 'button'; b.textContent = 'Zoom';
+    b.setAttribute('aria-label', `Zoom to ${label(s.feature)} at ${s.start} to ${s.end}`);
+    b.onclick = () => { const pad = Math.max(12, Math.round(s.length * 0.2)); setView(s.start - 1 - pad, s.end + pad); $('plot').scrollIntoView({ block: 'nearest' }); };
+    act.appendChild(b);
+    tr.append(c1, ...cells, sc, act);
+    tbody.appendChild(tr);
+  });
+}
+
+function download(name, text, type) {
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  const a = document.createElement('a');
+  a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+function baseName() { return (seqName || 'sequence').replace(/[^A-Za-z0-9_.-]+/g, '_').slice(0, 60) || 'sequence'; }
+function exportCsv() {
+  const rows = [['feature', 'start', 'end', 'length', 'score', 'max_score']];
+  (result.segments || []).forEach((s) => rows.push([s.feature, s.start, s.end, s.length, s.score, s.max_score]));
+  download(baseName() + '_segments.csv', rows.map((r) => r.join(',')).join('\n') + '\n', 'text/csv');
+}
+function exportBed() {  // BED is 0-based, half-open; segments are 1-based, inclusive
+  const chrom = baseName();
+  const lines = (result.segments || []).map((s) => `${chrom}\t${s.start - 1}\t${s.end}\t${s.feature}\t${Math.round(Math.min(1, Math.max(0, s.score)) * 1000)}\t.`);
+  download(chrom + '_segments.bed', lines.join('\n') + '\n', 'text/plain');
+}
+
+(async () => {
+  const ctx = await phonos.ready();
+  canRun = phonos.can('jobs:write');
+  $('sub').textContent = `Annotates DNA in ${ctx.project.name} as ${ctx.user.username}. Every run becomes a job in the project.`;
+  $('seq').addEventListener('input', checkSeq);
+  $('thr').addEventListener('input', () => { $('thrval').textContent = Number($('thr').value).toFixed(2); });
+  $('run').onclick = run;
+  $('zin').onclick = () => zoom(0.5); $('zout').onclick = () => zoom(2);
+  $('pl').onclick = () => pan(-0.5); $('pr').onclick = () => pan(0.5);
+  $('zreset').onclick = () => { view = [0, result.length]; draw(); };
+  $('exp-csv').onclick = exportCsv; $('exp-bed').onclick = exportBed;
+  $('exp-json').onclick = () => download(baseName() + '_segmentnt.json', JSON.stringify(result), 'application/json');
+  $('openjob').onclick = () => { if (savedJob) phonos.ui.open({ job: savedJob }); };
+  window.addEventListener('resize', () => { if (result) draw(); });
+  checkSeq();
+  await refreshStatus();
+  setInterval(refreshStatus, 15000);
+})();
+</script>
+</body>
+</html>

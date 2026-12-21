@@ -474,7 +474,7 @@
         'Protein design': ['binder', 'mpnn'],
     };
     const libraryIds = {
-        'Genetics': ['dnabert2', 'nucleotide-transformer', 'type-8'],
+        'Genetics': ['dnabert2', 'nucleotide-transformer', 'segmentnt', 'type-8'],
         'Folding': ['type-0', 'type-2', 'esmfold', 'alphafold2', 'alphafold3', 'omegafold', 'chai1', 'boltz2', 'bioemu2'],
         'Small molecules': ['type-3', 'admet-ai', 'chemberta', 'gnina', 'reinvent4', 'p2rank', 'boltz2'],
         'Protein design': ['type-4', 'rfdiffusion', 'ligandmpnn', 'thermompnn'],

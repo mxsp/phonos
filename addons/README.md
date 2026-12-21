@@ -8,6 +8,7 @@ the add-on's `id`. The server lists every valid folder on the dashboard's
 |---|---|---|
 | [`job-board`](./job-board) | `jobs:read` | Live board of the project's jobs, grouped by status |
 | [`project-notes`](./project-notes) | `project:read`, `storage` | Shared, pinnable notes per project |
+| [`segmentnt-studio`](./segmentnt-studio) | `project:read`, `models:read`, `jobs:write` | Annotate a DNA sequence with SegmentNT (genes, exons, splice sites, promoters, enhancers): probability tracks, called segments, CSV/BED export; every run is saved as a job |
 | [`sequence-launcher`](./sequence-launcher) | `models:read`, `jobs:read`, `jobs:write` | Paste a multi-FASTA and launch one job per sequence |
 
 They are built only with the public add-on SDK, exactly like custom add-ons,

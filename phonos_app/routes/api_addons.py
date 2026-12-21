@@ -686,6 +686,42 @@ def addon_api_storage_item(key):
 
 
 # ---------------------------------------------------------------------------
+# SegmentNT Studio official add-on endpoints (/api/addons/v1/segmentnt/*)
+# ---------------------------------------------------------------------------
+
+@app.route(f"{API_PREFIX}/segmentnt/status", methods=["GET"])
+@require_addon_token("models:read")
+def addon_api_segmentnt_status():
+    from ..helpers import segmentnt_addon as SGA
+    return jsonify(SGA.status(get_db()))
+
+
+@app.route(f"{API_PREFIX}/segmentnt/start", methods=["POST"])
+@require_addon_token("jobs:write")
+def addon_api_segmentnt_start():
+    from ..helpers import segmentnt_addon as SGA, get_safe_project_path
+    ctx = _ctx()
+    try:
+        started = SGA.start(app, get_db(), ctx["project_id"], ctx["user_id"], get_safe_project_path,
+                            request.get_json(silent=True) or {})
+        return jsonify(started), 202
+    except ValueError as exc:
+        return _err("invalid_request", 400, str(exc))
+    except SGA.SegmentNTError as exc:
+        return _err("model_access_denied" if exc.status == 403 else "segmentnt_error", exc.status, str(exc))
+
+
+@app.route(f"{API_PREFIX}/segmentnt/run/<job_id>", methods=["GET"])
+@require_addon_token("models:read")
+def addon_api_segmentnt_run(job_id: str):
+    from ..helpers import segmentnt_addon as SGA
+    try:
+        return jsonify(SGA.run_status(get_db(), _ctx()["project_id"], job_id))
+    except ValueError as exc:
+        return _err("not_found", 404, str(exc))
+
+
+# ---------------------------------------------------------------------------
 # CellGemma Live official add-on endpoints (/api/addons/v1/cellgemma/*)
 # ---------------------------------------------------------------------------
 

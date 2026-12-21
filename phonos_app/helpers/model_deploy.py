@@ -1093,6 +1093,7 @@ EXPECTED_WEIGHT_BYTES: Dict[str, int] = {
     "reinvent4": 24_000_000,
     "dnabert2": 470_000_000,
     "nucleotide-transformer": 400_000_000,
+    "segmentnt": 2_200_000_000,
     "alphagenome": 2_500_000_000,
     "alphafold3": 1_100_000_000,
 }
@@ -1587,6 +1588,35 @@ def _try_cloud_weights_sync(app, target: Dict[str, Any], model_id: str, s3_uri: 
     return ""
 
 
+def _is_cloud_gpu_target(app, target: Dict[str, Any]) -> bool:
+    """True when ``target`` is a managed cloud GPU worker (pool VM or single cloud worker)."""
+    if not target or target.get("kind") != "worker":
+        return False
+    tid = str(target.get("id") or "")
+    if not tid:
+        return False
+    try:
+        from . import cloud_workers
+        from .database import get_db
+
+        with app.app_context():
+            db = get_db()
+            return _pool_target(db, tid) or (cloud_workers.record_for_target(db, tid) is not None)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _container_memory_limit(target: Dict[str, Any], name: str) -> int:
+    try:
+        out = subprocess.run(
+            _docker(target, "inspect", "--format", "{{.HostConfig.Memory}}", name),
+            capture_output=True, text=True, timeout=10, check=False,
+        )
+        return int((out.stdout or "").strip() or 0) if out.returncode == 0 else 0
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return 0
+
+
 def _run_deploy(app, job_id, model, target, expose_lan, use_gpu, port, actor_id,
                 env_options=None, hf_token="", options=None, *, autostart=False,
                 memory_gb=None, forward_port=0, reuse_existing=False, image_registry="",
@@ -1625,15 +1655,19 @@ def _run_deploy(app, job_id, model, target, expose_lan, use_gpu, port, actor_id,
         device = "cuda" if gpu else "cpu"
         _log(job_id, f"Docker {info.get('server_version')} · {info.get('cpus')} CPUs · {info.get('ram_gb')} GB RAM · device={device}")
         # Memory plan before anything is downloaded: a model that does not fit is refused here.
+        cloud_gpu = bool(gpu and _is_cloud_gpu_target(app, target))
         plan = resource_guard.plan_memory(model, int(info.get("mem_total") or 0), gpu=bool(gpu),
                                           requested_gb=memory_gb, committed=committed_memory(target, exclude=name),
-                                          ncpu=int(info.get("cpus") or 0))
+                                          ncpu=int(info.get("cpus") or 0), cloud_gpu=cloud_gpu)
         _log(job_id, f"Memory limit {plan['limit'] / resource_guard.GIB:.1f} GB (no extra swap)"
+                     + (" [cloud GPU]" if cloud_gpu else "")
                      + (f", {plan['cpus']:g} CPUs" if plan.get("cpus") else "")
                      + ("; Phonos starts it when Phonos starts (autostart)" if autostart
                         else "; it only runs when started (not in autostart)"))
         if plan.get("warning"):
             _log(job_id, f"Warning: {plan['warning']}")
+        if plan.get("recommendation"):
+            _log(job_id, f"Recommendation: {plan['recommendation']}")
 
         # Tier 1 (Warm Wake): reuse the stopped container already baked on a hibernated VM's boot disk.
         reused = False
@@ -1642,6 +1676,16 @@ def _run_deploy(app, job_id, model, target, expose_lan, use_gpu, port, actor_id,
             bound_port = _container_host_port(target, name) if existing else None
             if (existing and existing.get("state") in ("running", "exited", "created", "paused")
                     and bound_port is not None and bound_port == port):
+                cur_mem = _container_memory_limit(target, name)
+                if cur_mem and cur_mem < plan["limit"]:
+                    mb = max(256, int(plan["limit"] // resource_guard.MIB))
+                    upd = subprocess.run(
+                        _docker(target, "update", "--memory", f"{mb}m", "--memory-swap", f"{mb}m", name),
+                        capture_output=True, text=True, timeout=30, check=False,
+                    )
+                    if upd.returncode == 0:
+                        _log(job_id, f"Upgraded cached container {name} memory limit from "
+                                     f"{cur_mem / resource_guard.GIB:.1f} GB to {plan['limit'] / resource_guard.GIB:.1f} GB.")
                 _log(job_id, f"Warm wake: reusing cached container {name} (skipping build & weight download)",
                      step="Starting container")
                 estate = existing["state"]

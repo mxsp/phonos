@@ -196,6 +196,7 @@ Nothing of Phonos runs unless someone started it or put it in autostart:
 | `gnina` | **GNINA** | `8122` | `/biology/gnina/dock` | Apache-2.0 OR GPL-2.0 (GPL OpenBabel in image; weights unstated, verify) | Recommended (4 GB / 8 GB) | CNN-scored docking; requires 3D `.sdf`/`.mol` ligand input |
 | `dnabert2` | **DNABERT-2** | `8125` | `/biology/magics/dnabert2/embeddings` | Apache-2.0 | Optional (0 GB / 8 GB) | Triton disabled so it runs cleanly on CPU as well |
 | `nucleotide-transformer` | **Nucleotide Transformer v2** | `8126` | `/biology/instadeep/nucleotide-transformer/embeddings` | CC-BY-NC-SA-4.0 (terms must be accepted) | Optional (0 GB / 8 GB) | Non-commercial; `50M`, `100M`, `250M`, or `500M` variants |
+| `segmentnt` | **SegmentNT** | `8136` | `/biology/instadeep/segmentnt/segment` | CC-BY-NC-SA-4.0 (terms must be accepted) | Recommended (8 GB / 12 GB) | Per-base DNA annotation (14 genomic elements) with called segments |
 | `foldseek` | **Foldseek** | `8127` | `/biology/steineggerlab/foldseek/search` | GPL-3.0 | None (0 GB / 8 GB CPU) | Downloads ~1 GB PDB search database on first start |
 | `omegafold` | **OmegaFold** | `8128` | `/biology/helixon/omegafold/predict` | Apache-2.0 code; weights unstated (verify) | Recommended (8 GB / 16 GB) | Single-sequence structure prediction without MSAs |
 | `p2rank` | **P2Rank** | `8129` | `/biology/rdk/p2rank/predict` | MIT | None (0 GB / 4 GB CPU) | Java random-forest binding-pocket predictor |
@@ -235,6 +236,7 @@ Every image carries OCI labels (`org.opencontainers.image.licenses`, `.source`, 
 | `alphafold2` | Public ColabFold MSA server | `PHONOS_COLABFOLD_MSA_SERVER` | `0` (`False`) | Ignored when `PHONOS_MSA_URL` is set; **sends sequences out** |
 | `alphafold2` | Models / Recycles | `PHONOS_AF2_MODELS` / `PHONOS_AF2_RECYCLES` | `1` / `3` | `1–5` models, `0–12` recycles |
 | `nucleotide-transformer` | Model size | `PHONOS_NT_MODEL` | `nucleotide-transformer-v2-100m-multi-species` | `50m`, `100m`, `250m`, or `500m` |
+| `segmentnt` | Checkpoint | `PHONOS_SEGNT_MODEL` | `segment_nt` | `segment_nt`, `segment_nt_multi_species`, or `segment_nt_30kb` |
 
 ---
 

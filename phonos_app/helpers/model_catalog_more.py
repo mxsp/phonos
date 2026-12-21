@@ -31,7 +31,7 @@ CATEGORY_OF = {
     "proteinmpnn": "design", "rfdiffusion": "design", "ligandmpnn": "design", "protgpt2": "design", "thermompnn": "design",
     "diffdock": "docking", "vina": "docking", "gnina": "docking", "unimol-docking": "docking", "p2rank": "docking",
     "genmol": "molecules", "molmim": "molecules", "chemberta": "molecules", "admet-ai": "molecules", "reinvent4": "molecules",
-    "evo2": "genomics", "dnabert2": "genomics", "nucleotide-transformer": "genomics", "alphagenome": "genomics",
+    "evo2": "genomics", "dnabert2": "genomics", "nucleotide-transformer": "genomics", "segmentnt": "genomics", "alphagenome": "genomics",
     "esm2": "embeddings", "prott5": "embeddings", "prostt5": "embeddings", "foldseek": "embeddings", "amplify": "embeddings",
     "cellgemma": "cells",
 }
@@ -44,6 +44,7 @@ HF_REPOS = {
     "prott5": "Rostlab/prot_t5_xl_half_uniref50-enc", "chemberta": "DeepChem/ChemBERTa-77M-MTR",
     "dnabert2": "zhihan1996/DNABERT-2-117M",
     "nucleotide-transformer": "InstaDeepAI/nucleotide-transformer-v2-100m-multi-species",
+    "segmentnt": "InstaDeepAI/segment_nt",
     "prostt5": "Rostlab/ProstT5", "protgpt2": "nferruz/ProtGPT2", "cellgemma": "google/cellgemma-e4b",
     "alphagenome": "google/alphagenome-all-folds", "amplify": "chandar-lab/AMPLIFY_120M",
     "bioemu2": "microsoft/bioemu2",
@@ -62,6 +63,7 @@ HF_GATED = {
 def _entry(id: str, name: str, task: str, port: int, license: str, weights: str, code: str, *, gpu: str = "optional",
            vram: int = 0, ram: int = 8, disk: int = 8, cpu: str = "", deployable: bool = False, open_: bool = True,
            note: str = "", api_path: str = "", cpu_ram: int = 0, gpu_host_ram: int = 0,
+           cloud_gpu_ram: int = 0, recommended_gpu_ram: int = 0,
            builtin_ids: Optional[List[str]] = None) -> Dict[str, Any]:
     d: Dict[str, Any] = {
         "id": id, "name": name, "task": task, "builtin_ids": list(builtin_ids or []), "api_path": api_path, "default_port": port,
@@ -74,6 +76,10 @@ def _entry(id: str, name: str, task: str, port: int, license: str, weights: str,
         d["cpu_ram_gb"] = cpu_ram
     if gpu_host_ram:
         d["gpu_host_ram_gb"] = gpu_host_ram
+    if cloud_gpu_ram:
+        d["cloud_gpu_ram_gb"] = cloud_gpu_ram
+    if recommended_gpu_ram:
+        d["recommended_gpu_ram_gb"] = recommended_gpu_ram
     if note:
         d["status_note"] = note
     return d
@@ -92,6 +98,7 @@ NEW_MODELS: List[Dict[str, Any]] = [
     _entry("chai1", "Chai-1", "Biomolecular complex structure (proteins, nucleic acids, ligands)", 8112, "Apache-2.0",
            "Downloaded by chai_lab on first run (~5 GB)", "github.com/chaidiscovery/chai-lab",
            gpu="required", vram=24, ram=32, disk=30, cpu="Not supported on CPU.", deployable=True,
+           cloud_gpu_ram=64, recommended_gpu_ram=64,
            api_path="/biology/chaidiscovery/chai1/predict", builtin_ids=["chai1"]),
     _entry("bioemu2", "BioEmu-2", "All-atom biomolecular conformational ensembles & co-folding (proteins, complexes, ligands, nucleic acids)", 8135,
            "MIT", "huggingface.co/microsoft/bioemu2 (~2.05 GB bioemu2-preview checkpoint)",
@@ -147,6 +154,12 @@ NEW_MODELS: List[Dict[str, Any]] = [
            "CC-BY-NC-SA-4.0 (non-commercial)", "huggingface.co/InstaDeepAI/nucleotide-transformer-v2-* (50M to 500M)",
            "github.com/instadeepai/nucleotide-transformer", ram=8, disk=6, cpu="Small variants work on CPU.",
            open_=False, deployable=True, api_path="/biology/instadeep/nucleotide-transformer/embeddings",
+           note="Non-commercial license: check the model card before use."),
+    _entry("segmentnt", "SegmentNT", "Annotate every base of a DNA sequence: genes, exons, UTRs, splice sites, promoters, enhancers",
+           8136, "CC-BY-NC-SA-4.0 (non-commercial)", "huggingface.co/InstaDeepAI/segment_nt (~2 GB)",
+           "github.com/instadeepai/nucleotide-transformer", gpu="recommended", vram=8, ram=12, disk=8,
+           cpu="Works on CPU (measured: 7 s for 4 kb and 20 s for 12 kb after a 70 s model load); up to 12 kb on CPU, 30 kb on a GPU (not tested).",
+           open_=False, deployable=True, api_path="/biology/instadeep/segmentnt/segment",
            note="Non-commercial license: check the model card before use."),
     _entry("ligandmpnn", "LigandMPNN", "Sequence design for a backbone that sees ligands, metals and nucleic acids", 8114,
            "MIT", "Three checkpoints (~25 MB) from files.ipd.uw.edu, downloaded on first run",
@@ -434,6 +447,15 @@ INPUTS: Dict[str, List[Dict[str, Any]]] = {
         _in("sequences", "Batch DNA sequences (optional)", "textarea", False, rows=4,
             placeholder="Optional: one DNA sequence per line to embed multiple sequences at once.",
             help="When provided, embeds every sequence line in one call (up to 16 sequences)."),
+    ],
+    "segmentnt": [
+        _in("sequence", "DNA sequence", "sequence", True, "ATGGCGTACGTTAGC",
+            help="A, C, G and T/U only; N bases are not supported. A pasted FASTA record is accepted (first record is used). "
+                 "Up to 12,000 bases on CPU, 30,000 on a GPU."),
+        _in("threshold", "Probability threshold", "number", False, "0.5", min=0.05, max=0.95, step=0.05,
+            help="A base belongs to an element when the model's probability is at or above this value."),
+        _in("min_length", "Minimum segment length (bases)", "number", False, "1", min=1, max=10000, step=1,
+            help="Shorter runs are dropped. Splice sites are only 1-2 bases long, so keep 1 unless you want to hide them."),
     ],
     "chemberta": [
         _in("smiles", "Molecules (SMILES)", "textarea", True, "CC(=O)Oc1ccccc1C(=O)O", rows=5,
@@ -732,6 +754,12 @@ NEW_RUN_SPECS: Dict[str, Dict[str, Any]] = {
         "output": "json", "result_path": "", "runtime_s": 120,
         "schema": [_field("sequence", "DNA sequence", "textarea", default="ATGGCGTACGTTAGC")],
     },
+    "segmentnt": {
+        "output": "json", "result_path": "", "runtime_s": 600,
+        "schema": [_field("sequence", "DNA sequence", "textarea", default="ATGGCGTACGTTAGC"),
+                   _in("threshold", "Probability threshold", "number", False, "0.5", min=0.05, max=0.95, step=0.05),
+                   _in("min_length", "Minimum segment length (bases)", "number", False, "1", min=1, max=10000, step=1)],
+    },
     "ligandmpnn": {
         "output": "fasta", "result_path": "mfasta", "runtime_s": 300,
         "schema": [_field("input_pdb", "Backbone structure (PDB text)", "textarea")],
@@ -828,6 +856,13 @@ OPTIONS: Dict[str, List[Dict[str, Any]]] = {
          "choices": ["nucleotide-transformer-v2-50m-multi-species", "nucleotide-transformer-v2-100m-multi-species",
                      "nucleotide-transformer-v2-250m-multi-species", "nucleotide-transformer-v2-500m-multi-species"],
          "default": "nucleotide-transformer-v2-100m-multi-species", "env": "PHONOS_NT_MODEL"},
+    ],
+    "segmentnt": [
+        {"key": "model", "label": "Checkpoint", "type": "choice",
+         "choices": ["segment_nt", "segment_nt_multi_species", "segment_nt_30kb"],
+         "default": "segment_nt", "env": "PHONOS_SEGNT_MODEL",
+         "help": "segment_nt: human, trained on 3 kb windows (up to ~50 kb). segment_nt_multi_species: human plus other "
+                 "species. segment_nt_30kb: trained on 30 kb windows."},
     ],
     "alphagenome": [
         {"key": "fold", "label": "Checkpoint fold (google/alphagenome-*)", "type": "choice",

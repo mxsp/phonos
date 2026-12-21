@@ -2832,6 +2832,7 @@ const ModelRegistry = {
         'admet-ai':   { n: 'ADMET',   c: 'pink',   g: 'molecule', d: 'ADMET & toxicity screening',  task: 'admet prediction',    author: 'Swanson et al. (Stanford)' },
         'amplify':    { n: 'AMPLIFY', c: 'indigo', g: 'align',    d: 'Protein language model',      task: 'protein embeddings',  author: 'Chandar Research Lab (Mila)' },
         'chemberta':  { n: 'CHEMB',   c: 'pink',   g: 'molecule', d: 'Small-molecule embeddings',   task: 'molecule embeddings', author: 'DeepChem / Ahmad et al.' },
+        'segmentnt':  { n: 'SEGNT',   c: 'red',    g: 'dna',      d: 'Per-base DNA annotation',     task: 'dna segmentation',    author: 'InstaDeep / de Almeida et al.' },
         'dnabert2':   { n: 'DNAB2',   c: 'orange', g: 'dna',      d: 'DNA foundation model',        task: 'dna embeddings',      author: 'MAGICS Lab / Zhou et al.' },
         'ligandmpnn': { n: 'LIGMPNN', c: 'indigo', g: 'design',   d: 'Ligand-aware sequence design', task: 'protein design',     author: 'IPD / Dauparas et al.' },
         'omegafold':  { n: 'OMEGA',   c: 'green',  g: 'fold',     d: 'Single-sequence folding',     task: 'structure prediction', author: 'HeliXon / Wu et al.' },
@@ -9247,6 +9248,15 @@ console.log(data);`
             Views._fileTree = fileTree;
             Views._allFiles = files;
 
+            // After an upload, stay in the project (or job) the user was looking at.
+            const restore = Views._fmRestorePath;
+            Views._fmRestorePath = null;
+            if (Array.isArray(restore) && restore.length && fileTree[restore[0]]) {
+                if (restore.length > 1 && fileTree[restore[0]].jobs[restore[1]]) Views.navigateToJob(restore[0], restore[1]);
+                else Views.navigateToProject(restore[0]);
+            }
+            Views.bindFileManagerDrop();
+
         } catch (error) {
             if (this.isStaleLoad(seq)) return;
             console.error('Failed to load files:', error);
@@ -9261,6 +9271,88 @@ console.log(data);`
                 </div>
             `;
         }
+    },
+
+    /**
+     * Drag files anywhere onto the file manager to upload them straight into the
+     * project that is open (or the project folder they are dropped on in the tree).
+     * At the root with no project chosen, the Upload dialog opens with the files queued.
+     */
+    bindFileManagerDrop() {
+        const grid = document.querySelector('.fm-main-grid');
+        if (!grid || grid._fmDropBound) return;
+        grid._fmDropBound = true;
+        let depth = 0;
+        const hasFiles = (e) => Array.from(e.dataTransfer?.types || []).includes('Files');
+        const treeProject = (e) => {
+            const item = e.target.closest && e.target.closest('.fm-tree-project');
+            const m = item && /navigateToProject\((\d+)\)/.exec(item.getAttribute('onclick') || '');
+            return m ? Number(m[1]) : null;
+        };
+        const clear = () => {
+            depth = 0;
+            grid.classList.remove('fm-drop-active');
+            grid.querySelectorAll('.fm-drop-target').forEach(el => el.classList.remove('fm-drop-target'));
+        };
+        const targetProject = (e) => treeProject(e) || (Views._fileManagerState.currentPath || [])[0] || null;
+
+        if (!document.getElementById('fm-drop-style')) {
+            const st = document.createElement('style');
+            st.id = 'fm-drop-style';
+            st.textContent = `
+                .fm-main-grid.fm-drop-active { outline: 2px dashed var(--accent-primary, #10b981); outline-offset: -4px; background: rgba(16,185,129,0.05); }
+                .fm-main-grid.fm-drop-active::after { content: attr(data-drop-label); position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); padding: 8px 16px; border-radius: 999px; background: #0f2a22; color: #6ee7b7; border: 1px solid #1f5c48; font-size: 13px; font-weight: 600; pointer-events: none; z-index: 20; }
+                .fm-main-grid { position: relative; }
+                .fm-tree-project.fm-drop-target { outline: 2px solid var(--accent-primary, #10b981); background: rgba(16,185,129,0.12); }`;
+            document.head.appendChild(st);
+        }
+
+        const label = (e) => {
+            const pid = targetProject(e);
+            const name = pid && Views._fileTree?.[pid]?.name;
+            grid.dataset.dropLabel = name ? 'Drop to upload to "' + name + '"' : 'Drop to choose a project and upload';
+        };
+
+        grid.addEventListener('dragenter', (e) => {
+            if (!hasFiles(e)) return;
+            e.preventDefault();
+            depth++;
+            grid.classList.add('fm-drop-active');
+            label(e);
+        });
+        grid.addEventListener('dragover', (e) => {
+            if (!hasFiles(e)) return;
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'copy';
+            grid.querySelectorAll('.fm-drop-target').forEach(el => el.classList.remove('fm-drop-target'));
+            const item = e.target.closest && e.target.closest('.fm-tree-project');
+            if (item) item.classList.add('fm-drop-target');
+            label(e);
+        });
+        grid.addEventListener('dragleave', (e) => {
+            if (!hasFiles(e)) return;
+            depth = Math.max(0, depth - 1);
+            if (depth === 0) clear();
+        });
+        grid.addEventListener('drop', (e) => {
+            if (!hasFiles(e)) return;
+            e.preventDefault();
+            const projectId = targetProject(e);
+            const dt = e.dataTransfer;
+            const pending = (typeof FileUploadPreview !== 'undefined' && FileUploadPreview.filesFromDataTransfer)
+                ? FileUploadPreview.filesFromDataTransfer(dt)       // expands dropped folders
+                : Promise.resolve(Array.from(dt.files || []));
+            clear();
+            pending.then((dropped) => {
+                if (!dropped.length) { Toast.error('Nothing readable was dropped.'); return; }
+                if (projectId) {
+                    sessionStorage.setItem('selectedProject', String(projectId));
+                    App.uploadFilesToProject(projectId, dropped, { view: 'files' });
+                } else {
+                    App.uploadFiles(dropped);
+                }
+            });
+        });
     },
 
     buildFileTree(projects, files, notebooksByProject = {}, devicesByProject = {}) {
@@ -23164,7 +23256,9 @@ if signature == expected:
                 );
                 return true;
             }
-            await this.loadMolVisPDBFromJob(pending.id, pending.filename || 'output.pdb');
+            // No explicit name: let the job's real output name decide (it may be .cif/.sdf);
+            // a hard-coded 'output.pdb' made the format detector pick the PDB parser.
+            await this.loadMolVisPDBFromJob(pending.id, pending.filename || null);
             return true;
         }
 
@@ -28864,11 +28958,11 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
                     <!-- Tab: From PC -->
                     <div data-add-panel="pc"${initialTab === 'pc' ? '' : ' hidden'}>
                         <div style="display:flex;gap:12px;align-items:center;margin-bottom:10px;font-size:11.5px;color:var(--color-text-secondary);">
-                            <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;"><input type="radio" name="mol-vis-pc-mode" value="add" checked style="accent-color:#10b981;"> Add to Scene (Overlay)</label>
-                            <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;"><input type="radio" name="mol-vis-pc-mode" value="replace" style="accent-color:#10b981;"> Replace Current Scene</label>
+                            <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;"><input type="radio" name="mol-vis-pc-mode" value="add" checked > Add to Scene (Overlay)</label>
+                            <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;"><input type="radio" name="mol-vis-pc-mode" value="replace" > Replace Current Scene</label>
                         </div>
                         <div class="mol-vis-add-dropzone" id="mol-vis-modal-pc-drop">
-                            <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="2" style="margin:0 auto 8px;"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                            <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="margin:0 auto 8px;"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
                             <div style="font-size:13px;font-weight:700;color:var(--color-text-primary);margin-bottom:4px;">Drop structure files here or click to browse PC</div>
                             <div style="font-size:11px;color:var(--color-text-muted);">Supports multiple .pdb, .ent, .cif, .mmcif, .sdf, .mol, .mol2 files</div>
                             <input type="file" id="mol-vis-modal-pc-input" accept=".pdb,.ent,.cif,.mmcif,.sdf,.mol,.mol2" multiple style="display:none;">
@@ -28946,7 +29040,7 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
                     <div style="min-width:0;">
                         <div style="font-size:12px;font-weight:700;color:var(--color-text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(it.label)}">${escapeHtml(it.label)}</div>
                         <div style="font-size:10px;color:var(--color-text-muted);display:flex;gap:6px;align-items:center;margin-top:2px;">
-                            <span style="padding:1px 5px;background:rgba(52,211,153,0.14);color:#34d399;font-family:var(--font-mono);font-size:9px;font-weight:700;">${escapeHtml(it.badge)}</span>
+                            <span class="mol-vis-add-badge">${escapeHtml(it.badge)}</span>
                             <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(it.meta || '')}</span>
                         </div>
                     </div>
@@ -29064,7 +29158,7 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
                 if (pcLog) {
                     const row = document.createElement('div');
                     row.className = 'mol-vis-add-row';
-                    row.innerHTML = `<span style="font-size:11.5px;color:var(--color-text-primary);">${escapeHtml(files[i].name)}</span><span style="font-size:10.5px;font-weight:700;color:${ok ? '#34d399' : '#f87171'};">${ok ? '✓ Added' : 'Failed'}</span>`;
+                    row.innerHTML = `<span style="font-size:11.5px;color:var(--color-text-primary);">${escapeHtml(files[i].name)}</span><span class="${ok ? 'mol-vis-add-status-ok' : 'mol-vis-add-status-fail'}" style="font-size:12px;">${ok ? '✓ Added' : 'Failed'}</span>`;
                     pcLog.prepend(row);
                 }
             }
@@ -29564,12 +29658,20 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
     // Resolve the Mol*-compatible format token from filename / content sniffing.
     getMolVisMolstarFormat(structureText, fileName) {
         const name = String(fileName || '').toLowerCase();
-        if (/\.(cif|mmcif|bcif)$/.test(name)) return 'cif';
-        if (/\.(pdb|ent|pdbqt)$/.test(name)) return 'pdb';
-        if (/\.(sdf|mol|mol2)$/.test(name)) return 'sdf';
         const head = String(structureText || '').slice(0, 4000);
-        if (/(^|\n)\s*(data_|loop_)|_atom_site\./.test(head)) return 'cif';
-        if (/\$\$\$\$|V2000|V3000/.test(head)) return 'sdf';
+        const looksCif = /(^|\n)\s*(data_|loop_)|_atom_site\./.test(head);
+        const looksSdf = /\$\$\$\$|V2000|V3000/.test(head);
+        const looksPdb = /(^|\n)(ATOM  |HETATM|MODEL |HEADER|REMARK|CRYST1)/.test(head);
+        // Content wins over a misleading extension (e.g. CIF text saved as output.pdb).
+        if (/\.(pdb|ent|pdbqt)$/.test(name)) {
+            if (!looksPdb && looksCif) return 'cif';
+            if (!looksPdb && looksSdf) return 'sdf';
+            return 'pdb';
+        }
+        if (/\.(cif|mmcif|bcif)$/.test(name)) return (!looksCif && looksPdb) ? 'pdb' : 'cif';
+        if (/\.(sdf|mol|mol2)$/.test(name)) return (!looksSdf && !looksCif && looksPdb) ? 'pdb' : 'sdf';
+        if (looksCif) return 'cif';
+        if (looksSdf) return 'sdf';
         return 'pdb';
     },
 
@@ -35028,49 +35130,126 @@ const App = {
 
     MAX_UPLOAD_FILES: 20,
 
-    async _handleProjectDrop(projectId, droppedFiles) {
-        // Direct upload of dropped files without modal
-        if (droppedFiles.length > App.MAX_UPLOAD_FILES) {
-            Toast.error('Maximum ' + App.MAX_UPLOAD_FILES + ' files at a time. You selected ' + droppedFiles.length + '.');
-            return;
+    /** Parse an upload reply without ever throwing: empty / HTML bodies become a readable message. */
+    async _readUploadResponse(response) {
+        let text = '';
+        try { text = await response.text(); } catch (e) { /* connection dropped */ }
+        let data = null;
+        if (text) { try { data = JSON.parse(text); } catch (e) { /* not JSON */ } }
+        if (data && typeof data === 'object') return data;
+        if (response.status === 413) return { message: 'File is too large for the server' };
+        if (!text.trim()) return { message: 'Server returned an empty response (HTTP ' + response.status + ')' };
+        return { message: 'Unexpected server reply (HTTP ' + response.status + ')' };
+    },
+
+    /**
+     * Upload files into a project: up to 3 at a time, one retry when the connection
+     * drops or the proxy answers 502/503/504, a single summary toast, and the current
+     * view (file manager or project) refreshed afterwards.
+     * opts: { notes, view: 'files' | 'project' | null }
+     */
+    async uploadFilesToProject(projectId, files, opts = {}) {
+        files = Array.from(files || []);
+        const result = { uploaded: 0, errors: [], failedFiles: files.slice() };
+        const loadSeq = Views._loadSeq;
+        const failures = new Map();
+        if (!projectId) { Toast.error('Select a project first'); return result; }
+        if (!files.length) return result;
+        if (files.length > App.MAX_UPLOAD_FILES) {
+            Toast.error('Maximum ' + App.MAX_UPLOAD_FILES + ' files at a time. You selected ' + files.length + '.');
+            return result;
         }
-        const count = droppedFiles.length;
-        Toast.info('Uploading ' + count + ' file(s)...');
-        let uploaded = 0;
-        let errors = [];
-        for (const file of droppedFiles) {
+        const csrf = window.PHONOS_CONFIG?.csrfToken || '';
+
+        Toast.info('Uploading ' + files.length + ' file(s)...');
+
+        const uploadOne = async (file, index) => {
+            // Make sure the browser can actually read the file before sending it; an
+            // unreadable file otherwise surfaces as a vague network error.
             try {
-                const formData = new FormData();
-                formData.append('project_id', projectId);
-                formData.append('file', file);
-                const response = await fetch('/api/files/upload', {
-                    method: 'POST',
-                    headers: { 'X-CSRF-Token': window.PHONOS_CONFIG?.csrfToken || '' },
-                    body: formData
-                });
-                const data = await response.json();
-                if (!response.ok) {
-                    errors.push(file.name + ': ' + (data.message || 'failed'));
-                } else {
-                    uploaded++;
+                const sample = file.slice(0, 1);
+                if (sample.arrayBuffer) await sample.arrayBuffer();
+            } catch (readErr) {
+                const why = (typeof FileUploadPreview !== 'undefined' && FileUploadPreview.describeReadError)
+                    ? FileUploadPreview.describeReadError(file, readErr)
+                    : ('the browser could not read the file (' + (readErr && readErr.name) + ')');
+                failures.set(index, file.name + ': ' + why);
+                return;
+            }
+            for (let attempt = 0; attempt < 2; attempt++) {
+                try {
+                    const formData = new FormData();
+                    formData.append('project_id', projectId);
+                    formData.append('file', file);
+                    if (opts.notes) formData.append('notes', opts.notes);
+                    const response = await fetch('/api/files/upload', {
+                        method: 'POST',
+                        headers: { 'X-CSRF-Token': csrf },
+                        body: formData
+                    });
+                    if (attempt === 0 && [502, 503, 504].includes(response.status)) {
+                        await new Promise(r => setTimeout(r, 800));
+                        continue;
+                    }
+                    const data = await App._readUploadResponse(response);
+                    if (response.ok && data.status === 'success') { result.uploaded++; return; }
+                    if (response.redirected) {
+                        failures.set(index, file.name + ': redirected by server. Check your sign-in and retry.');
+                        return;
+                    }
+                    failures.set(index, file.name + ': ' + (data.message || data.error || ('HTTP ' + response.status)));
+                    return;
+                } catch (err) {
+                    if (attempt === 0) { await new Promise(r => setTimeout(r, 800)); continue; }
+                    failures.set(index, file.name + ': upload request failed (' + (err.name || 'Error') + ': ' + (err.message || 'network error') + ')');
+                    return;
                 }
-            } catch (err) {
-                errors.push(file.name + ': ' + err.message);
+            }
+        };
+
+        let next = 0;
+        const worker = async () => {
+            while (next < files.length) {
+                const index = next++;
+                await uploadOne(files[index], index);
+            }
+        };
+        await Promise.all(Array.from({ length: Math.min(3, files.length) }, worker));
+
+        result.failedFiles = files.filter((file, index) => failures.has(index));
+        result.errors = files.map((file, index) => failures.get(index)).filter(Boolean);
+        if (result.uploaded > 0) {
+            // The upload bypasses API.post, so drop the 30 s GET cache ourselves;
+            // otherwise the refreshed view re-reads the old file list and the
+            // new files look as if they were never uploaded.
+            if (typeof API !== 'undefined' && API.invalidateCache) API.invalidateCache();
+            Toast.success(result.uploaded + ' of ' + files.length + ' file(s) uploaded');
+            const view = Views._loadSeq === loadSeq && Views.current === opts.view ? opts.view : null;
+            if (view === 'files') {
+                // Stay in the project the user was looking at.
+                Views._fmRestorePath = (Views._fileManagerState.currentPath || []).slice();
+                await Views.load('files');
+            } else if (view === 'project') {
+                await Views.load('project');
             }
         }
-        if (uploaded > 0) {
-            Toast.success(uploaded + ' file(s) uploaded successfully');
-            await Views.load('project');
+        if (result.errors.length > 0) {
+            Toast.error('Failed (' + result.errors.length + '): ' + result.errors.join('; '));
         }
-        if (errors.length > 0) {
-            Toast.error('Failed: ' + errors.join(', '));
-        }
+        return result;
+    },
+
+    async _handleProjectDrop(projectId, droppedFiles) {
+        // Direct upload of dropped files without modal
+        await App.uploadFilesToProject(projectId, droppedFiles, { view: 'project' });
     },
 
     async uploadToProject(projectId) {
         // Accumulated files from both browse and drag-and-drop
         let pendingFiles = [];
 
+        let uploading = false;
+        let redraw = () => {};
         Modal.open({
             title: 'Upload Files',
             content: `
@@ -35102,46 +35281,22 @@ const App = {
 
                 if (pendingFiles.length === 0) {
                     Toast.error('Please select files to upload');
-                    return;
+                    return false;
                 }
 
-                let uploaded = 0;
-                const errors = [];
-                for (let i = 0; i < pendingFiles.length; i++) {
-                    try {
-                        Toast.info('Uploading ' + (i + 1) + ' of ' + pendingFiles.length + ': ' + pendingFiles[i].name);
-                        const formData = new FormData();
-                        formData.append('project_id', projectId);
-                        formData.append('file', pendingFiles[i]);
-                        if (notesInput.value) {
-                            formData.append('notes', notesInput.value);
-                        }
-
-                        const response = await fetch('/api/files/upload', {
-                            method: 'POST',
-                            headers: {
-                                'X-CSRF-Token': window.PHONOS_CONFIG?.csrfToken || ''
-                            },
-                            body: formData
-                        });
-
-                        const data = await response.json();
-                        if (!response.ok) {
-                            errors.push(pendingFiles[i].name + ': ' + (data.message || 'failed'));
-                        } else {
-                            uploaded++;
-                        }
-                    } catch (err) {
-                        errors.push(pendingFiles[i].name + ': ' + err.message);
-                    }
-                }
-
-                if (uploaded > 0) {
-                    Toast.success(uploaded + ' of ' + pendingFiles.length + ' file(s) uploaded');
-                    await Views.load('project');
-                }
-                if (errors.length > 0) {
-                    Toast.error('Failed (' + errors.length + '): ' + errors.join('; '));
+                if (uploading) return false;
+                const form = notesInput.form;
+                uploading = true;
+                form.inert = true;
+                try {
+                    const result = await App.uploadFilesToProject(projectId, pendingFiles, { notes: notesInput.value || '', view: 'project' });
+                    if (!form.isConnected) return false;
+                    pendingFiles = result.failedFiles;
+                    redraw();
+                    return pendingFiles.length === 0;
+                } finally {
+                    form.inert = false;
+                    uploading = false;
                 }
             }
         });
@@ -35153,6 +35308,11 @@ const App = {
             const selectedFilesDiv = document.getElementById('selected-files');
 
             if (dropZone && fileInput) {
+                redraw = renderFileList;
+                fileInput.form.addEventListener('submit', event => {
+                    event.preventDefault();
+                    if (!uploading) Modal.confirmBtn.click();
+                });
                 dropZone.addEventListener('click', () => fileInput.click());
 
                 dropZone.addEventListener('dragover', (e) => {
@@ -35185,6 +35345,7 @@ const App = {
 
                 fileInput.addEventListener('change', () => {
                     const picked = Array.from(fileInput.files);
+                    fileInput.value = '';
                     const room = App.MAX_UPLOAD_FILES - pendingFiles.length;
                     if (room <= 0) {
                         Toast.error('Maximum ' + App.MAX_UPLOAD_FILES + ' files. Remove some to add more.');
@@ -35662,6 +35823,12 @@ const App = {
     },
 
     async submitJobForProject(projectId, cardElement = null) {
+        // A slow response for the last project must never replace the current form.
+        const request = {};
+        this._jobFormRequest = request;
+        const loadSeq = Views._loadSeq;
+        const stale = () => this._jobFormRequest !== request || Views._loadSeq !== loadSeq
+            || cardElement?.isConnected === false;
         if (!projectId || String(projectId).trim() === '') {
             if (cardElement) {
                 cardElement.innerHTML = `
@@ -35682,6 +35849,7 @@ const App = {
             Views.load('submit-job');
             return;
         }
+        if (cardElement) cardElement.textContent = 'Loading project files…';
         try {
             // Fetch models, project files and user models
             const [modelsResponse, filesResponse, userModelsResponse] = await Promise.all([
@@ -35690,6 +35858,7 @@ const App = {
                 API.get('/api/user-models?include_public=true').catch(() => [])
             ]);
 
+            if (stale()) return;
             const models = Array.isArray(modelsResponse) ? modelsResponse : (modelsResponse.models || []);
             const files = filesResponse || [];
             const userModels = Array.isArray(userModelsResponse) ? userModelsResponse : (userModelsResponse.models || []);
@@ -36121,6 +36290,16 @@ const App = {
             }
 
         } catch (error) {
+            if (stale()) return;
+            if (cardElement) {
+                cardElement.textContent = 'Could not load this project. ';
+                const retry = document.createElement('button');
+                retry.type = 'button';
+                retry.className = 'btn btn-secondary btn-sm';
+                retry.textContent = 'Retry';
+                retry.onclick = () => this.submitJobForProject(projectId, cardElement);
+                cardElement.appendChild(retry);
+            }
             Toast.error('Failed to load job submission form');
             console.error(error);
         }
@@ -39358,12 +39537,13 @@ const App = {
         for (const line of lines) {
             const trimmedLine = line.trim();
 
-            // Skip empty lines
-            if (!trimmedLine) continue;
+            // Skip empty lines and FASTA comment lines (';')
+            if (!trimmedLine || trimmedLine.startsWith(';')) continue;
 
             // Extract name from header lines
             if (trimmedLine.startsWith('>')) {
-                name = trimmedLine.substring(1).split(/\s+/)[0] || 'Sequence';
+                if (seq) break; // Single-record fields must never join distinct records.
+                name = trimmedLine.slice(1).trim().split(/\s+/)[0] || 'Sequence';
             } else {
                 // Accumulate sequence lines, removing whitespace and invalid chars
                 seq += trimmedLine.replace(/[^A-Za-z*-]/g, '');
@@ -39387,14 +39567,14 @@ const App = {
 
         for (const line of lines) {
             const trimmed = line.trim();
-            if (!trimmed) continue;
+            if (!trimmed || trimmed.startsWith(';')) continue;  // blank and FASTA comment lines
 
             if (trimmed.startsWith('>')) {
                 // Save previous entry
                 if (currentName !== null && currentSeq) {
                     entries.push({ name: currentName, sequence: currentSeq.toUpperCase() });
                 }
-                currentName = trimmed.substring(1).split(/\s+/)[0] || 'Sequence';
+                currentName = trimmed.slice(1).trim().split(/\s+/)[0] || 'Sequence';
                 currentSeq = '';
             } else {
                 if (currentName === null) currentName = 'Sequence';
@@ -41454,6 +41634,11 @@ const App = {
             const nameInput = item.querySelector('.batch-sequence-name');
 
             if (textarea && textarea.value.trim()) {
+                const split = this._batchEntriesFromText(textarea.value.trim(), nameInput?.value?.trim() || '', index);
+                if (split) {
+                    split.forEach(e => sequences.push({ sequence: e.sequence, name: e.name, rawInput: e.raw }));
+                    return;
+                }
                 const parsed = this.parseFASTA(textarea.value.trim());
                 if (parsed.sequence && parsed.sequence.length > 0) {
                     sequences.push({
@@ -41466,6 +41651,148 @@ const App = {
         });
 
         return sequences.length > 0 ? sequences : null;
+    },
+
+    /**
+     * One batch entry per FASTA record when a box holds several records (pasted or typed multi-FASTA),
+     * else null. Names: the record's id, prefixed with the box's own name when the user gave one.
+     */
+    _batchEntriesFromText(raw, boxName, index) {
+        const records = this.parseMultiFASTA(String(raw || '').replace(/^﻿/, ''));
+        if (records.length < 2) return null;
+        return records.map((r, k) => {
+            const id = r.name && r.name !== 'Sequence' ? r.name : `${index + 1}.${k + 1}`;
+            return {
+                sequence: r.sequence,
+                name: boxName ? `${boxName} - ${id}` : (r.name && r.name !== 'Sequence' ? r.name : `Sequence ${index + 1}.${k + 1}`),
+                raw: `>${r.name}\n${r.sequence}`
+            };
+        });
+    },
+
+    /**
+     * Put the records of an uploaded (or edited) sequence file into the batch boxes, one box per record, so a
+     * multi-sequence FASTA becomes one job per sequence. Boxes an earlier upload filled, and empty boxes, are
+     * replaced; boxes the user typed into are kept. Returns the number of records placed.
+     */
+    fillBatchFromUpload(projectId, records, sourceName) {
+        const container = document.getElementById(`batch-sequences-container-${projectId}`);
+        const list = (records || []).filter(r => r && r.sequence);
+        if (!container || !list.length) return 0;
+
+        Array.from(container.querySelectorAll('.batch-sequence-item')).forEach((item, i) => {
+            const ta = item.querySelector('.batch-sequence-input');
+            const reusable = item.dataset.fromUpload === '1' || !(ta && ta.value.trim());
+            if (!reusable) return;
+            if (i === 0) {
+                if (ta) ta.value = '';
+                const nm = item.querySelector('.batch-sequence-name');
+                if (nm) nm.value = '';
+                delete item.dataset.fromUpload;
+                const v = item.querySelector('.batch-sequence-validation');
+                if (v) { v.innerHTML = ''; v.className = 'form-validation batch-sequence-validation'; }
+            } else {
+                item.remove();
+            }
+        });
+        this._renumberBatchItems(projectId);
+
+        list.forEach(rec => {
+            const first = container.querySelector('.batch-sequence-item');
+            const firstTa = first && first.querySelector('.batch-sequence-input');
+            let target;
+            if (firstTa && !firstTa.value.trim()) {
+                target = first;
+            } else {
+                this.addBatchSequence(projectId);
+                const all = container.querySelectorAll('.batch-sequence-item');
+                target = all[all.length - 1];
+            }
+            if (!target) return;
+            target.dataset.fromUpload = '1';
+            const ta = target.querySelector('.batch-sequence-input');
+            const nm = target.querySelector('.batch-sequence-name');
+            if (ta) {
+                ta.value = rec.sequence;
+                if (!ta._fromUploadBound) {
+                    // Typing in a box makes it the user's own: a later edit in the file preview leaves it alone.
+                    ta.addEventListener('input', () => { delete ta.closest('.batch-sequence-item').dataset.fromUpload; });
+                    ta._fromUploadBound = true;
+                }
+                this.validateBatchSequenceInput(ta, projectId, parseInt(target.dataset.index, 10) || 0);
+            }
+            if (nm) nm.value = rec.name && rec.name !== 'Sequence' ? rec.name : '';
+        });
+
+        this._renderUploadSplitNote(projectId, list.length, sourceName);
+        this.updateBatchSequenceValidation(projectId);
+        return list.length;
+    },
+
+    /** Re-number the batch boxes after some were removed (titles, data-index, handlers, badge). */
+    _renumberBatchItems(projectId) {
+        const container = document.getElementById(`batch-sequences-container-${projectId}`);
+        if (!container) return;
+        const items = container.querySelectorAll('.batch-sequence-item');
+        items.forEach((item, idx) => {
+            item.dataset.index = idx;
+            const titleSpan = item.querySelector('span');
+            if (titleSpan) titleSpan.textContent = `Sequence ${idx + 1}`;
+            const textarea = item.querySelector('.batch-sequence-input');
+            if (textarea) {
+                textarea.dataset.index = idx;
+                textarea.setAttribute('oninput', `App.validateBatchSequenceInput(this, ${projectId}, ${idx})`);
+            }
+            const validationDiv = item.querySelector('.batch-sequence-validation');
+            if (validationDiv) validationDiv.dataset.index = idx;
+            const nameInput = item.querySelector('.batch-sequence-name');
+            if (nameInput) nameInput.dataset.index = idx;
+            const removeBtn = item.querySelector('button');
+            if (removeBtn) removeBtn.setAttribute('onclick', `App.removeBatchSequence(${projectId}, ${idx})`);
+        });
+        const badge = items[0] && items[0].querySelector('.batch-sequence-badge');
+        if (badge) {
+            badge.textContent = items.length > 1 ? 'Batch' : 'Primary';
+            badge.style.background = items.length > 1 ? 'var(--color-success)' : 'var(--color-accent)';
+        }
+    },
+
+    /** Under the upload: "N sequences from file → N jobs" (or one combined job), kept in step with the toggle. */
+    _renderUploadSplitNote(projectId, count, sourceName) {
+        const dz = document.getElementById(`sequence-dropzone-container-${projectId}`);
+        let note = document.getElementById(`upload-split-note-${projectId}`);
+        if (!dz || count < 2) {
+            if (note) note.remove();
+            return;
+        }
+        if (!note) {
+            note = document.createElement('div');
+            note.id = `upload-split-note-${projectId}`;
+            note.className = 'form-hint upload-split-note';
+            note.setAttribute('role', 'status');
+            dz.insertAdjacentElement('afterend', note);
+        }
+        const toggle = document.getElementById(`inline-batch-mode-${projectId}`);
+        const src = sourceName || 'the file';
+        const render = () => {
+            const data = window._inlineJobData && window._inlineJobData[projectId];
+            const model = data && Array.isArray(data.models) ? data.models.find(m => m.id === data.selectedModel) : null;
+            const combined = Boolean(model && (model.task === 'protein_complex_folding' || model.id === 'alphafold2'))
+                || Boolean(toggle && toggle.checked);
+            note.textContent = combined
+                ? `${count} sequences from ${src}: submitted together as one multi-sequence job.`
+                : `${count} sequences from ${src}: each becomes its own job (${count} jobs).`;
+        };
+        if (toggle && !toggle._splitNoteBound) {
+            toggle.addEventListener('change', () => {
+                const n = document.getElementById(`upload-split-note-${projectId}`);
+                if (n) App._renderUploadSplitNote(projectId, Number(n.dataset.count) || 0, n.dataset.source || '');
+            });
+            toggle._splitNoteBound = true;
+        }
+        note.dataset.count = String(count);
+        note.dataset.source = sourceName || 'the file';
+        render();
     },
 
     // Helper function to submit batch jobs
@@ -41922,8 +42249,10 @@ const App = {
 
         // Parse sequence using parseFASTA to handle all formats properly
         const isFasta = value.includes('>');
+        // Several records in one box are submitted as one job each (collectBatchSequences): check them all.
+        const records = isFasta ? this.parseMultiFASTA(value) : [];
         const parsed = this.parseFASTA(value);
-        const sequence = parsed.sequence;
+        const sequence = records.length > 1 ? records.map(r => r.sequence).join('') : parsed.sequence;
 
         const sequenceType = this.getInlineSequenceTypeConfig(projectId);
         const invalidChars = sequence.replace(sequenceType.allowedPattern, '');
@@ -41952,6 +42281,10 @@ const App = {
         } else if (seqLength < 10) {
             lengthStatus = 'warning';
             lengthMessage = `Very short sequence (${seqLength} ${sequenceType.unitLabel})`;
+        } else if (records.length > 1) {
+            const shortest = Math.min(...records.map(r => r.sequence.length));
+            if (shortest < 10) lengthStatus = 'warning';
+            lengthMessage = `${records.length} sequences (FASTA): one job each` + (shortest < 10 ? `, shortest ${shortest} ${sequenceType.unitLabel}` : '');
         } else {
             lengthMessage = `${seqLength} ${sequenceType.unitLabel}${isFasta ? ' (FASTA)' : ''}`;
         }
@@ -41994,7 +42327,8 @@ const App = {
                 if (!value) {
                     emptyCount++;
                 } else if (!validation.classList.contains('error')) {
-                    validCount++;
+                    const recs = value.includes('>') ? this.parseMultiFASTA(value).length : 1;
+                    validCount += Math.max(1, recs);
                 }
             }
         });
@@ -42021,7 +42355,11 @@ const App = {
 
             if (textarea) {
                 const rawSequence = textarea.value.trim();
-                if (rawSequence) {
+                // Several FASTA records in one box (pasted multi-FASTA): one entry, so one job, per record.
+                const split = rawSequence ? this._batchEntriesFromText(rawSequence, nameInput?.value.trim() || '', idx) : null;
+                if (split) {
+                    split.forEach(e => sequences.push({ name: e.name, sequence: e.sequence, raw: e.raw }));
+                } else if (rawSequence) {
                     const parsed = this.parseFASTA(rawSequence);
                     const name = nameInput?.value.trim() || `Sequence ${idx + 1}`;
                     sequences.push({
@@ -44620,7 +44958,7 @@ const App = {
         }
     },
 
-    async uploadFiles() {
+    async uploadFiles(preFiles = [], preProjectId = null) {
         // Load projects first
         const response = await API.get('/api/projects');
         // Ensure projects is always an array - handle API errors gracefully
@@ -44630,8 +44968,14 @@ const App = {
         }
 
         // Accumulated files from both browse and drag-and-drop
-        let pendingFiles = [];
+        let pendingFiles = Array.from(preFiles || []).slice(0, App.MAX_UPLOAD_FILES);
 
+        // Default to the project open in the file manager, else the last selected one.
+        const fmProject = (Views._fileManagerState.currentPath || [])[0];
+        const defaultProjectId = String(preProjectId || fmProject || sessionStorage.getItem('selectedProject') || '');
+
+        let uploading = false;
+        let redraw = () => {};
         Modal.open({
             title: 'Upload Files',
             content: `
@@ -44640,7 +44984,7 @@ const App = {
                         <label class="form-label">Project</label>
                         <select class="form-select" id="upload-project" required>
                             <option value="">Select a project</option>
-                            ${projects.map(p => `<option value="${p.id}">${escapeHtml(p.name)}</option>`).join('')}
+                            ${projects.map(p => `<option value="${p.id}" ${String(p.id) === defaultProjectId ? 'selected' : ''}>${escapeHtml(p.name)}</option>`).join('')}
                         </select>
                     </div>
                     <div class="form-group">
@@ -44671,51 +45015,27 @@ const App = {
 
                 if (!projectId) {
                     Toast.error('Please select a project');
-                    return;
+                    return false;
                 }
 
                 if (pendingFiles.length === 0) {
                     Toast.error('Please select files to upload');
-                    return;
+                    return false;
                 }
 
-                let uploaded = 0;
-                const errors = [];
-                for (let i = 0; i < pendingFiles.length; i++) {
-                    try {
-                        Toast.info('Uploading ' + (i + 1) + ' of ' + pendingFiles.length + ': ' + pendingFiles[i].name);
-                        const formData = new FormData();
-                        formData.append('project_id', projectId);
-                        formData.append('file', pendingFiles[i]);
-                        if (notesInput.value) {
-                            formData.append('notes', notesInput.value);
-                        }
-
-                        const response = await fetch('/api/files/upload', {
-                            method: 'POST',
-                            headers: {
-                                'X-CSRF-Token': window.PHONOS_CONFIG?.csrfToken || ''
-                            },
-                            body: formData
-                        });
-
-                        const data = await response.json();
-                        if (!response.ok) {
-                            errors.push(pendingFiles[i].name + ': ' + (data.message || 'failed'));
-                        } else {
-                            uploaded++;
-                        }
-                    } catch (err) {
-                        errors.push(pendingFiles[i].name + ': ' + err.message);
-                    }
-                }
-
-                if (uploaded > 0) {
-                    Toast.success(uploaded + ' of ' + pendingFiles.length + ' file(s) uploaded');
-                    await Views.load('files');
-                }
-                if (errors.length > 0) {
-                    Toast.error('Failed (' + errors.length + '): ' + errors.join('; '));
+                if (uploading) return false;
+                const form = notesInput.form;
+                uploading = true;
+                form.inert = true;
+                try {
+                    const result = await App.uploadFilesToProject(projectId, pendingFiles, { notes: notesInput.value || '', view: 'files' });
+                    if (!form.isConnected) return false;
+                    pendingFiles = result.failedFiles;
+                    redraw();
+                    return pendingFiles.length === 0;
+                } finally {
+                    form.inert = false;
+                    uploading = false;
                 }
             }
         });
@@ -44727,6 +45047,11 @@ const App = {
             const selectedFilesDiv = document.getElementById('selected-upload-files');
 
             if (dropZone && fileInput) {
+                redraw = renderFileList;
+                fileInput.form.addEventListener('submit', event => {
+                    event.preventDefault();
+                    if (!uploading) Modal.confirmBtn.click();
+                });
                 dropZone.addEventListener('click', () => fileInput.click());
 
                 dropZone.addEventListener('dragover', (e) => {
@@ -44759,6 +45084,7 @@ const App = {
 
                 fileInput.addEventListener('change', () => {
                     const picked = Array.from(fileInput.files);
+                    fileInput.value = '';
                     const room = App.MAX_UPLOAD_FILES - pendingFiles.length;
                     if (room <= 0) {
                         Toast.error('Maximum ' + App.MAX_UPLOAD_FILES + ' files. Remove some to add more.');
@@ -44803,14 +45129,15 @@ const App = {
                         selectedFilesDiv.appendChild(row);
                     });
                 }
+                if (pendingFiles.length) renderFileList();
             }
         }, 100);
     },
 
     async submitJob(buttonElement = null) {
-        const projectId = document.getElementById('job-project').value;
-        const modelId = document.getElementById('job-model').value;
-        const jobName = document.getElementById('job-name').value;
+        const projectId = document.getElementById('job-project')?.value;
+        const modelId = document.getElementById('job-model')?.value;
+        const jobName = document.getElementById('job-name')?.value;
         const inputType = document.querySelector('input[name="input-type"]:checked')?.value;
 
         if (!projectId || !modelId) {
@@ -48621,32 +48948,29 @@ const App = {
                 const dropzoneContainer = document.getElementById(`sequence-dropzone-container-${projectId}`);
                 const sequenceTextarea = document.querySelector(`#batch-sequences-container-${projectId} .batch-sequence-input[data-index="0"]`)
                     || document.getElementById(`inline-job-sequence-${projectId}`);
-                const sequenceNameInput = document.querySelector(`#batch-sequences-container-${projectId} .batch-sequence-name[data-index="0"]`);
 
                 if (dropzoneContainer && sequenceTextarea && typeof FileUploadPreview !== 'undefined') {
                     const sequenceType = this.getInlineSequenceTypeConfig(projectId, model);
-                    const seqType = (this.isBoltz2ModelId(model.id) || model.id === 'openfold3') ? null : sequenceType.key;
 
                     FileUploadPreview.create(dropzoneContainer, {
-                        accept: '.fasta,.fa,.faa,.fna,.txt,.seq',
+                        accept: '.fasta,.fa,.faa,.fna,.fas,.txt,.seq',
                         maxSize: 10 * 1024 * 1024,
                         previewType: 'sequence',
-                        validateSequenceType: seqType,
+                        // The sequence boxes check residues with the form's own rules (X, U, ... allowed for
+                        // proteins); a stricter check here refused real UniProt files.
+                        validateSequenceType: null,
+                        // A FASTA with several records fills one box per record: one job per sequence.
                         onFileSelected: (file, parsedData) => {
-                            sequenceTextarea.value = parsedData.sequence;
-                            if (sequenceNameInput && parsedData?.name && parsedData.name !== 'Sequence') {
-                                sequenceNameInput.value = parsedData.name;
+                            const n = App.fillBatchFromUpload(projectId, parsedData.records, file.name);
+                            if (typeof Toast !== 'undefined' && n) {
+                                Toast.success(n > 1
+                                    ? `${n} sequences from ${file.name}: one job each`
+                                    : `Loaded ${parsedData.length} ${sequenceType.unitLabel} from ${file.name}`);
                             }
-                            if (typeof Toast !== 'undefined') {
-                                Toast.success(`Loaded ${parsedData.length} ${sequenceType.unitLabel} from ${file.name}`);
-                            }
-                            // Trigger validation
-                            if (typeof App.validateBatchSequenceInput === 'function') {
-                                const index = parseInt(sequenceTextarea.dataset.index || '0', 10);
-                                App.validateBatchSequenceInput(sequenceTextarea, projectId, index);
-                            } else if (typeof App.validateSequenceInput === 'function') {
-                                App.validateSequenceInput(sequenceTextarea, projectId);
-                            }
+                        },
+                        // Edits in the file preview replace what that file put into the form.
+                        onFileEdited: (file, parsedData) => {
+                            App.fillBatchFromUpload(projectId, parsedData.records, file.name);
                         },
                         onError: (error) => {
                             if (typeof Toast !== 'undefined') {

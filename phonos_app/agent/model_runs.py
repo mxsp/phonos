@@ -29,6 +29,7 @@ from typing import Any
 
 from ..helpers import model_io, rfdiffusion_params
 from ..helpers.paths import resolve_file_path
+from ..helpers.sequence_text import decode_text, fasta_records as _shared_fasta_records, normalise_text
 from .db import load_json
 from .tools import (
     ToolContext,
@@ -281,7 +282,7 @@ PLAYBOOKS: dict[str, dict[str, Any]] = {
         "role": "advanced co-folding & affinity predictor",
         "summary": "Boltz-2 Enhanced: extended Boltz-2 workflow for protein/nucleic-acid/ligand complexes and binding affinity.",
         "use_for": ["high-accuracy complex prediction and affinity ranking"],
-        "inputs": "sequence or chains=[...] + optional ligand_smiles / ligand_ccd.",
+        "inputs": "sequence (or a FASTA file via file_id / workspace_path) or chains=[...] + optional ligand_smiles / ligand_ccd.",
         "outputs": "mmCIF structures, ligand SDFs, confidence/ipTM/affinity metadata.",
         "next": ["diffdock"],
         "example": {"sequence": "<protein sequence>", "ligand_smiles": "<SMILES>", "custom_params": {"predict_affinity": True}},
@@ -512,6 +513,15 @@ PLAYBOOKS.update({
         "summary": "Nucleotide Transformer v2: multi-species genomic LM embeddings (non-commercial research).",
         "use_for": ["cross-species genomic sequence embeddings and promoter/enhancer feature extraction"],
         "inputs": "sequence or batch DNA sequences.",
+        "next": ["alphagenome", "evo2"],
+        "example": {"sequence": "ATGGCGTACGTTAGC"},
+    },
+    "segmentnt": {
+        "role": "per-base DNA annotation",
+        "summary": "SegmentNT: labels every base of a DNA sequence with 14 genomic elements (gene, exon, intron, UTRs, splice "
+                   "sites, promoters, enhancers, CTCF sites, polyA signals) as probabilities plus called segments (non-commercial research).",
+        "use_for": ["finding exons, splice sites and regulatory elements in a gene region before variant or design work"],
+        "inputs": "one DNA sequence of A, C, G, T (no N), up to 12,000 bases on CPU and 30,000 on a GPU; optional threshold and min_length.",
         "next": ["alphagenome", "evo2"],
         "example": {"sequence": "ATGGCGTACGTTAGC"},
     },
@@ -1570,20 +1580,13 @@ def _structure_source(ctx: ToolContext, args: dict) -> tuple[str, str, str]:
 
 
 def fasta_records(text: str) -> list[dict]:
-    """Records of a (m)FASTA: ``{"header", "sequence"}``; sequences may contain '/' chain separators."""
-    records: list[dict] = []
-    header, parts = None, []
-    for raw in text.splitlines():
-        line = raw.strip()
-        if line.startswith(">"):
-            if header is not None:
-                records.append({"header": header, "sequence": "".join(parts)})
-            header, parts = line[1:].strip(), []
-        elif line and header is not None:
-            parts.append(line)
-    if header is not None:
-        records.append({"header": header, "sequence": "".join(parts)})
-    return records
+    """Records of a (m)FASTA: ``{"header", "sequence"}``; sequences may contain '/' chain separators.
+
+    Same reader as the job endpoint (``helpers.sequence_text``): byte-order mark, ``\\r`` / ``\\r\\n`` line ends, ``;``
+    comment lines, blank lines and wrapped (multi-line) records are handled, and a text without any ``>`` line is one
+    record with an empty header.
+    """
+    return [{"header": head, "sequence": seq} for head, seq in _shared_fasta_records(text)]
 
 
 def designed_records(records: list[dict]) -> list[dict]:
@@ -1607,7 +1610,39 @@ def _sequence_input(ctx: ToolContext, args: dict) -> tuple[str, list[dict] | Non
             raise ToolError(f"sequence_index {index} is out of range; {name} has {len(records)} designed sequence(s).")
         sequence = records[index - 1]["sequence"]
         label = f"{name} sequence {index}"
-    if sequence.startswith(">"):
+    if not sequence and (args.get("file_id") not in (None, "") or args.get("workspace_path")):
+        # A FASTA / plain-sequence file of the project or the Pandora workspace.
+        if args.get("file_id") not in (None, ""):
+            row = _require_file(ctx, _int(args.get("file_id")))
+            path = resolve_file_path(row.get("path") or "")
+            if not path:
+                raise ToolError("The selected file is not available on disk.")
+            try:
+                with open(path, "rb") as handle:
+                    raw_bytes = handle.read(2_000_001)
+            except OSError:
+                raise ToolError("The selected file could not be read.")
+            if len(raw_bytes) > 2_000_000:
+                raise ToolError(f"{row.get('name')} is too large to read as a sequence file.")
+            text = decode_text(raw_bytes)[0]
+            name = f"file #{row.get('id')} {row.get('name')}"
+        else:
+            text, name = _workspace_text(ctx, str(args["workspace_path"])), f"workspace {args['workspace_path']}"
+        if re.search(r"^(ATOM  |HETATM|data_)", text, re.M):
+            raise ToolError(f"{name} is a structure file, not a sequence; this model needs a FASTA or a plain sequence.")
+        text = normalise_text(text).strip()
+        if not text:
+            raise ToolError(f"{name} is empty.")
+        records = fasta_records(text)
+        if not records:
+            raise ToolError(f"{name} contains no sequence.")
+        index = _int(args.get("sequence_index"), default=1) or 1
+        if not 1 <= index <= len(records):
+            raise ToolError(f"sequence_index {index} is out of range; {name} has {len(records)} record(s).")
+        sequence = records[index - 1]["sequence"]
+        label = name if len(records) == 1 else f"{name} record {index}/{len(records)}"
+    sequence = normalise_text(sequence).strip()
+    if sequence.startswith((">", ";")):
         records = fasta_records(sequence)
         if not records:
             raise ToolError("The FASTA input contains no sequence.")
@@ -2815,7 +2850,7 @@ _RUN_ARGS = {
     "sequence": {"type": "string", "description": "Protein or DNA sequence / FASTA (omit for coordinate-mode AlphaGenome 2, CellGemma, or structure-only models)."},
     "chains": {"type": "array", "items": {"type": "object"},
                "description": "Complex: [{sequence, molecule_type, chain_id}, ...] (Boltz-2, OpenFold3)."},
-    "file_id": {"type": "integer", "description": "A project file (PDB/SDF/H5AD for design, docking, stability, pocket, or cell-conditioning models)."},
+    "file_id": {"type": "integer", "description": "A project file: PDB/SDF/H5AD for design, docking, stability, pocket or cell-conditioning models; a FASTA / plain-sequence file for sequence models (Boltz-2, ESMFold, ...; use sequence_index to pick a record)."},
     "workspace_path": {"type": "string", "description": "A file of the Pandora workspace."},
     "source_job_id": {"type": "string", "description": "Use an output file of this job as input."},
     "source_artifact": {"type": "string", "description": "File name (or unique part, e.g. 'design_2') in that job."},

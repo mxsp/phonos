@@ -319,6 +319,78 @@ def test_boltz2_complex_and_sequence_from_a_proteinmpnn_job(env, tmp_path):
         assert params["ligand_smiles"].startswith("CC(=O)O") and params["ligand_input_type"] == "smiles"
 
 
+def test_boltz2_takes_a_fasta_project_file(env, tmp_path):
+    uid, pid, sent = env
+    ubq = "MQIFVKTLTGKTITLEVEPSDTIENVKAKIQDKEGIPPDQQRLIFAGKQLEDGRTLSDYNIQKESTLHLVLRLRGG"
+    fa = tmp_path / "ubiquitin.fasta"
+    fa.write_text(f">UBQ\n{ubq[:40]}\n{ubq[40:]}\n>second\nMKTAYIAKQR\n")
+    pdb = tmp_path / "x.pdb"
+    pdb.write_text(make_pdb())
+    with app.app_context():
+        db = get_db()
+        ids = []
+        for f in (fa, pdb):
+            db.execute("INSERT INTO files (project_id, creator_id, name, path, size) VALUES (%s, %s, %s, %s, %s)",
+                       (pid, uid, f.name, str(f), f.stat().st_size))
+            db.commit()
+            ids.append(db.execute("SELECT id FROM files WHERE name = %s", (f.name,)).fetchone()["id"])
+        ctx = _ctx(uid)
+        checked = execute_tool(ctx, "check_model_run", {
+            "model_id": "type-9", "project_id": pid, "file_id": ids[0],
+            "ligand_smiles": "CC(=O)OC1=CC=CC=C1C(=O)O"})
+        assert checked["preview"]["input"]["length"] == 76
+        assert "ubiquitin.fasta" in checked["preview"]["input"]["source"]
+        second = execute_tool(ctx, "check_model_run", {
+            "model_id": "type-9", "project_id": pid, "file_id": ids[0], "sequence_index": 2})
+        assert second["preview"]["input"]["length"] == 10
+        with pytest.raises(ToolError, match="structure file"):
+            execute_tool(ctx, "check_model_run", {"model_id": "type-9", "project_id": pid, "file_id": ids[1]})
+
+
+def test_fasta_files_with_odd_headers_and_line_breaks_give_residues_only(env, tmp_path):
+    """Tester feedback 2026-12-19 again, for Pandora: header detection and wrapped lines must match the web form."""
+    uid, pid, sent = env
+    seq = "MQIFVKTLTGKTITLEVEPSDTIENVKAKIQDKEGIPPDQQRLIFAGKQLEDGRTLSDYNIQKESTLHLVLRLRGG"
+    head = ">sp|P0CG48|UBC_HUMAN Polyubiquitin-C OS=Homo sapiens OX=9606 GN=UBC PE=1 SV=3"
+    wrapped = "\n".join(seq[i:i + 60] for i in range(0, len(seq), 60))
+    files = {
+        "plain": (f"{head}\n{wrapped}\n").encode(),
+        "bom": ("\ufeff" + f"{head}\n{wrapped}\n").encode("utf-8"),
+        "crlf": (f"{head}\n{wrapped}\n").replace("\n", "\r\n").encode(),
+        "cr_only": (f"{head}\n{wrapped}\n").replace("\n", "\r").encode(),
+        "utf16": (f"{head}\n{wrapped}\n").encode("utf-16"),
+        "comment": (f"; made by hand\n{head}\n; wrapped\n{wrapped}\n").encode(),
+        "blank_lines": (f"\n\n{head}\n\n{wrapped[:30]}\n\n{wrapped[30:]}\n\n").encode(),
+        "indented": (f"  {head}\n  " + wrapped.replace("\n", "\n  ") + "\n").encode(),
+        "wrapped_10": (f"{head}\n" + "\n".join(seq[i:i + 10] for i in range(0, len(seq), 10))).encode(),
+        "no_header": (wrapped + "\n").encode(),
+        "spaced": (f">q\n" + " ".join(seq[i:i + 10] for i in range(0, len(seq), 10)) + "\n").encode(),
+    }
+    with app.app_context():
+        db = get_db()
+        ctx = _ctx(uid)
+        for name, raw in files.items():
+            f = tmp_path / f"{name}.fasta"
+            f.write_bytes(raw)
+            db.execute("INSERT INTO files (project_id, creator_id, name, path, size) VALUES (%s, %s, %s, %s, %s)",
+                       (pid, uid, f.name, str(f), len(raw)))
+            db.commit()
+            fid = db.execute("SELECT id FROM files WHERE name = %s", (f.name,)).fetchone()["id"]
+            by_file = model_runs._sequence_input(ctx, {"file_id": fid})[0]
+            assert by_file == seq, (name, "file_id", by_file[:80])
+            text = raw.decode("utf-16") if name == "utf16" else raw.decode("utf-8")
+            by_text = model_runs._sequence_input(ctx, {"sequence": text})[0]
+            assert by_text == seq, (name, "typed", by_text[:80])
+        multi = tmp_path / "multi.fasta"
+        multi.write_text(f">a\n{seq[:20]}\n{seq[20:30]}\n>b\n{seq[30:]}\n")
+        db.execute("INSERT INTO files (project_id, creator_id, name, path, size) VALUES (%s, %s, %s, %s, %s)",
+                   (pid, uid, "multi.fasta", str(multi), 10))
+        db.commit()
+        fid = db.execute("SELECT id FROM files WHERE name = 'multi.fasta'").fetchone()["id"]
+        assert model_runs._sequence_input(ctx, {"file_id": fid})[0] == seq[:30]
+        assert model_runs._sequence_input(ctx, {"file_id": fid, "sequence_index": 2})[0] == seq[30:]
+
+
 def test_run_models_validates_everything_before_submitting(env):
     uid, pid, sent = env
     with app.app_context():

@@ -1216,3 +1216,69 @@ def test_dockerfile_build_regression_guards():
     # Legacy checkpoints on PyTorch 2.6+ need TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1
     for mid in ("proteinmpnn", "omegafold", "ligandmpnn"):
         assert "TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1" in (MODELS / mid / "Dockerfile").read_text(), mid
+
+
+def test_segmentnt_validates_input_and_options():
+    server = load_server("segmentnt")
+    assert server.clean(" acgu\nnn".replace("nn", "tt")) == "ACGTTT"
+    for bad in ("", "AC GT 123", "ACGNT"):
+        with pytest.raises(ValueError):
+            server.clean(bad)
+    with pytest.raises(ValueError, match="too long"):
+        server.clean("A" * (server.MAX_LEN + 1))
+    assert server.number({}, "threshold", 0.5, 0.01, 0.99) == 0.5
+    assert server.number({"threshold": "0.25"}, "threshold", 0.5, 0.01, 0.99) == 0.25
+    assert server.number({"min_length": "3"}, "min_length", 1, 1, 10000, int) == 3
+    for body in ({"threshold": "abc"}, {"threshold": 1.5}, {"threshold": 0}):
+        with pytest.raises(ValueError):
+            server.number(body, "threshold", 0.5, 0.01, 0.99)
+    assert server.flag({}, "include_tracks", True) is True
+    assert server.flag({"include_tracks": "false"}, "include_tracks", True) is False
+
+
+def test_segmentnt_pads_to_a_multiple_of_four_tokens():
+    server = load_server("segmentnt")
+    assert server.BLOCK == 24
+    assert server.pad_to_block("A" * 24) == ("A" * 24, 0)
+    padded, extra = server.pad_to_block("ACGT")
+    assert (len(padded), extra) == (24, 20) and padded.startswith("ACGT")
+    padded, extra = server.pad_to_block("C" * 25)
+    assert (len(padded), extra) == (48, 23)
+
+
+def test_segmentnt_calls_one_based_inclusive_segments():
+    server = load_server("segmentnt")
+    probs = [0.1, 0.9, 0.7, 0.2, 0.6, 0.6, 0.6]
+    segs = server.call_segments(probs, 0.5)
+    assert [(s["start"], s["end"], s["length"]) for s in segs] == [(2, 3, 2), (5, 7, 3)]  # a run that ends the input is kept
+    assert segs[0]["score"] == 0.8 and segs[0]["max_score"] == 0.9
+    assert [(s["start"], s["end"]) for s in server.call_segments(probs, 0.5, min_length=3)] == [(5, 7)]
+    assert server.call_segments([0.1, 0.2], 0.5) == []
+    assert [(s["start"], s["end"]) for s in server.call_segments([0.9], 0.5)] == [(1, 1)]
+
+
+def test_segmentnt_result_drops_padding_and_can_skip_tracks():
+    server = load_server("segmentnt")
+    per_feature = [[0.0, 0.9, 0.9, 0.0, 0.9, 0.9], [0.0] * 6]  # six positions, two of them padding
+    out = server.build_result("ACGT", per_feature, ["exon", "intron"], 2, 0.5, 1, True)
+    assert out["length"] == 4 and out["padded_nt"] == 2 and out["tracks"]["exon"] == [0.0, 0.9, 0.9, 0.0]
+    assert [(s["feature"], s["start"], s["end"]) for s in out["segments"]] == [("exon", 2, 3)]
+    assert out["segment_count"] == 1
+    assert "tracks" not in server.build_result("ACGT", per_feature, ["exon", "intron"], 2, 0.5, 1, False)
+    with pytest.raises(RuntimeError, match="positions"):
+        server.build_result("ACGT" * 3, per_feature, ["exon", "intron"], 0, 0.5, 1, True)
+
+
+def test_segmentnt_reads_both_head_layouts():
+    torch = pytest.importorskip("torch")
+    server = load_server("segmentnt")
+    two_class = torch.tensor([[[0.0, 4.0], [4.0, 0.0]]] * 3)  # (positions, features, absent/present)
+    probs = server.to_probabilities(two_class, 2)
+    assert len(probs) == 2 and len(probs[0]) == 3 and probs[0][0] > 0.9 and probs[1][0] < 0.1
+    one_logit = torch.tensor([[4.0, -4.0]] * 3)  # (positions, features)
+    probs = server.to_probabilities(one_logit, 2)
+    assert probs[0][0] > 0.9 and probs[1][0] < 0.1
+    with pytest.raises(RuntimeError):
+        server.to_probabilities(one_logit, 3)
+    with pytest.raises(RuntimeError):
+        server.to_probabilities(torch.zeros(3), 1)

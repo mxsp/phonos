@@ -1,0 +1,12 @@
+{
+  "id": "segmentnt-studio",
+  "name": "SegmentNT Studio",
+  "version": "1.0.0",
+  "description": "Annotate every base of a DNA sequence with SegmentNT: genes, exons, introns, UTRs, splice sites, promoters, enhancers, CTCF sites and polyA signals. Probability tracks, called segments, CSV and BED export.",
+  "author": "Phonos",
+  "entry": "index.html",
+  "icon": "icon.svg",
+  "color": "#f43f5e",
+  "permissions": ["project:read", "models:read", "jobs:write"],
+  "sdk": 1
+}

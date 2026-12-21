@@ -2028,3 +2028,176 @@ def test_evolve_review_is_project_scoped_and_restricted(env):
         prompt = evolve.build_episode_prompt(db, pid, state)
         assert "Review project notes" in prompt and '"status": "rejected"' in prompt
         assert evolve.save(db, pid, _admin(ids), {"level":"observe"})["chat_id"] == state["chat_id"]
+
+
+# ---------------------------------------------------------------------------
+# smarter episodes & project awareness
+# ---------------------------------------------------------------------------
+def test_clean_settings_cleans_and_truncates_focus():
+    out = evolve.clean_settings({"focus": "  EGFR T790M\r\n\x00resistance  " + ("x" * 700)})
+    assert "\x00" not in out["focus"] and "\r" not in out["focus"]
+    assert out["focus"].startswith("EGFR T790M\nresistance")
+    assert len(out["focus"]) == 600
+    assert evolve.clean_settings({})["focus"] == ""
+
+
+def test_episode_prompt_includes_project_context_and_focus_steering(env):
+    client, ids, _, pid = env
+    with app.app_context():
+        db = get_db()
+        db.execute("UPDATE projects SET description = %s WHERE id = %s",
+                   ("Screen kinase inhibitors against drug-resistant mutants.", pid))
+        db.execute("INSERT INTO jobs (job_id, project_id, name, model, status, creator_id) "
+                   "VALUES (%s, %s, %s, %s, %s, %s)",
+                   ("job-egfr", pid, "EGFR T790M docking", "boltz2", "completed", ids["padmin"]))
+        db.commit()
+        state = _turn_on(db, pid, ids, focus="Prioritize EGFR T790M resistance mutants")
+        # A watcher paper normally outranks a job, unless focus steers toward the job.
+        evolve.propose(db, pid, kind="paper", title="Unrelated TP53 metabolism review", dedupe_key="paper:PMID77",
+                       node={"key": "paper:PMID77", "label": "Paper"}, payload={"pmid": "77", "matched": "TP53"})
+        plan = evolve.plan_episode_targets(db, pid, state)
+        assert plan["primary"]["key"] == "job:job-egfr"
+        preview = {item["key"]: item for item in plan["preview"]}
+        assert preview["job:job-egfr"]["primary"] is True
+        assert preview["job:job-egfr"]["focus_match"] is True
+        assert preview["paper:PMID77"]["focus_match"] is False
+        prompt = evolve.build_episode_prompt(db, pid, state)
+        assert "Screen kinase inhibitors" in prompt
+        assert "Prioritize EGFR T790M resistance mutants" in prompt
+        assert "Recommended target for this episode: [job] job:job-egfr" in prompt
+    # Also round-trips cleanly via HTTP overview
+    resp = client.get(f"/api/agent/evolve?project={pid}").get_json()
+    assert resp["state"]["settings"]["focus"] == "Prioritize EGFR T790M resistance mutants"
+    assert any(t["key"] == "job:job-egfr" and t["primary"] for t in resp["next_targets"])
+
+
+def test_episode_prompt_targets_recent_completed_jobs_and_files(env):
+    _, ids, _, pid = env
+    with app.app_context():
+        db = get_db()
+        # Running/queued jobs should not be targeted before completion
+        db.execute("INSERT INTO jobs (job_id, project_id, name, model, status, creator_id) "
+                   "VALUES (%s, %s, %s, %s, %s, %s)",
+                   ("job-pending", pid, "Still running", "boltz2", "running", ids["padmin"]))
+        db.execute("INSERT INTO files (project_id, creator_id, name, path, size, notes) "
+                   "VALUES (%s, %s, %s, %s, %s, %s)",
+                   (pid, ids["padmin"], "variants.fasta", f"/tmp/variants_{pid}.fasta", 4096, "Resistance panel"))
+        db.commit()
+        state = _turn_on(db, pid, ids)
+        plan = evolve.plan_episode_targets(db, pid, state)
+        job_keys = [j["key"] for j in plan["buckets"]["job"]]
+        assert "job:job-aaa" in job_keys and "job:job-pending" not in job_keys
+        assert len(plan["buckets"]["file"]) == 1 and plan["buckets"]["file"][0]["title"] == "variants.fasta"
+        prompt = evolve.build_episode_prompt(db, pid, state)
+        assert "job:job-aaa" in prompt and "Fold A" in prompt
+        assert "variants.fasta" in prompt and "Resistance panel" in prompt
+
+
+def test_episode_avoids_repeating_targets_across_episodes_and_proposals(env):
+    _, ids, _, pid = env
+    with app.app_context():
+        db = get_db()
+        db.execute("INSERT INTO files (project_id, creator_id, name, path, size, notes) "
+                   "VALUES (%s, %s, %s, %s, %s, %s)",
+                   (pid, ids["padmin"], "assay.csv", f"/tmp/assay_{pid}.csv", 512, "IC50 measurements"))
+        db.commit()
+        state = _turn_on(db, pid, ids)
+        evolve.propose(db, pid, kind="paper", title="First paper to triage", dedupe_key="paper:PMID101",
+                       node={"key": "paper:PMID101", "label": "Paper"}, payload={"pmid": "101", "matched": "EGFR"})
+        # Episode 1 starts and selects paper:PMID101
+        evolve.start_episode(app, db, pid, kick=False)
+        start_ev = evolve.list_events(db, pid, kind="episode_start", limit=1)[0]
+        assert start_ev["refs"]["primary_target"] == "paper:PMID101"
+        # Episode 1 finishes OK with a summary
+        _dequeue(db, state["chat_id"])
+        db.execute("INSERT INTO phonos_agent_messages (chat_id, role, content) VALUES (%s, 'assistant', %s)",
+                   (state["chat_id"], "Checked paper.\nEVOLVE SUMMARY: Triaged PMID:101, not specific to our mutant."))
+        _fake_run(db, state["chat_id"], "done", (800, 200))
+        evolve.check_episode(db, pid)
+        end_ev = evolve.list_events(db, pid, kind="episode_end", limit=1)[0]
+        assert end_ev["refs"]["primary_target"] == "paper:PMID101"
+        # Episode 2 should move on to the next fresh target (job:job-aaa), not repeat paper:PMID101
+        plan2 = evolve.plan_episode_targets(db, pid, evolve.get_state(db, pid))
+        assert plan2["primary"]["key"] == "job:job-aaa"
+        prompt2 = evolve.build_episode_prompt(db, pid, evolve.get_state(db, pid))
+        assert "Targets already investigated in recent episodes" in prompt2 and "paper:PMID101" in prompt2
+        assert "Triaged PMID:101, not specific to our mutant." in prompt2
+        assert "Recommended target for this episode: [job] job:job-aaa" in prompt2
+        # If an episode proposes about job:job-aaa, job:job-aaa becomes covered and next target becomes file:...
+        evolve.propose(db, pid, kind="finding", title="Fold A pLDDT is 91", about=["job:job-aaa"],
+                       refs=["job:job-aaa"], origin="episode")
+        plan3 = evolve.plan_episode_targets(db, pid, evolve.get_state(db, pid))
+        assert plan3["primary"]["kind"] == "file" and plan3["primary"]["title"] == "assay.csv"
+        # Rejected proposals are remembered in observe mode too
+        rej = evolve.propose(db, pid, kind="question", title="Stale off-topic idea", origin="episode")
+        evolve.decide(db, pid, rej["id"], accept=False, user=_admin(ids))
+        prompt3 = evolve.build_episode_prompt(db, pid, evolve.get_state(db, pid))
+        assert "Previously rejected proposals (do not repeat)" in prompt3 and "Stale off-topic idea" in prompt3
+
+
+def test_failed_episode_does_not_lock_out_its_target(env):
+    _, ids, _, pid = env
+    with app.app_context():
+        db = get_db()
+        state = _turn_on(db, pid, ids)
+        evolve.propose(db, pid, kind="paper", title="Retryable paper", dedupe_key="paper:PMID202",
+                       node={"key": "paper:PMID202", "label": "Paper"}, payload={"pmid": "202", "matched": "KRAS"})
+        evolve.start_episode(app, db, pid, kick=False)
+        _dequeue(db, state["chat_id"])
+        _fake_run(db, state["chat_id"], "error", (100, 0), error="provider timeout")
+        evolve.check_episode(db, pid)
+        plan = evolve.plan_episode_targets(db, pid, evolve.get_state(db, pid))
+        assert plan["primary"]["key"] == "paper:PMID202"
+        assert plan["primary"]["covered"] is False
+
+
+def test_empty_project_triggers_fallback_guidance(env):
+    _, ids, _, pid = env
+    with app.app_context():
+        db = get_db()
+        db.execute("DELETE FROM jobs WHERE project_id = %s", (pid,))
+        db.commit()
+        state = _turn_on(db, pid, ids)
+        plan = evolve.plan_episode_targets(db, pid, state)
+        assert plan["has_targets"] is False and plan["primary"] is None and plan["preview"] == []
+        prompt = evolve.build_episode_prompt(db, pid, state)
+        assert "Nothing is queued yet." in prompt
+        assert "list_jobs, list_files, list_notes" in prompt
+
+
+def test_fresh_autoevolve_project_is_swept_automatically(env, monkeypatch):
+    _, ids, _, pid = env
+    monkeypatch.setattr(evolve, "_search_pubmed", lambda *a, **k: [])
+    monkeypatch.setattr(evolve, "start_episode", lambda *a, **k: evolve.get_state(a[1], pid))
+    with app.app_context():
+        db = get_db()
+        scope = _scope(pid)
+        since = "2000-01-01 00:00:00"
+        assert evolve.sweep_all(db, since=since) == []  # off and no graph
+        _turn_on(db, pid, ids)
+        # Active AutoEvolve project with no graph yet is swept by sweep_all with a named Project node
+        out = evolve.sweep_all(db, since=since)
+        assert [o["project_id"] for o in out] == [pid]
+        proj_node = graph.get_node(db, scope, f"project:{pid}")
+        assert proj_node["label"] == "Project" and proj_node["name"] == "Kinase screen"
+        assert graph.get_node(db, scope, "job:job-aaa")["label"] == "Job"
+        assert evolve.get_state(db, pid)["last_sweep_at"] is not None
+        # Clearing last_sweep_at and graph lets step_project perform the initial sweep automatically
+        db.execute("UPDATE phonos_agent_evolve SET last_sweep_at = NULL WHERE project_id = %s", (pid,))
+        graph.clear(db, scope)
+        db.commit()
+        done = _step(db, pid, now=datetime.now(timezone.utc))
+        assert "sweep" in done
+        assert graph.get_node(db, scope, "job:job-aaa") is not None
+        assert evolve.get_state(db, pid)["last_sweep_at"] is not None
+
+
+def test_digest_excludes_focus_and_recent_summaries(env):
+    _, ids, _, pid = env
+    with app.app_context():
+        db = get_db()
+        _turn_on(db, pid, ids, focus="SECRET_FOCUS_MARKER_999")
+        evolve.add_event(db, pid, "episode_end", "Episode 1 finished", "MODEL_SUMMARY_MARKER_888")
+        text = evolve.build_digest(db, pid)
+        assert "SECRET_FOCUS_MARKER_999" not in text
+        assert "MODEL_SUMMARY_MARKER_888" not in text

@@ -200,3 +200,38 @@ def test_cellgemma_recipe_uses_bfloat16_on_cpu():
     assert '"bfloat16"' in source and "CELLGEMMA_CPU_DTYPE=bfloat16" in (ROOT / "deploy/models/cellgemma/Dockerfile").read_text()
     deploy = (ROOT / "phonos_app/helpers/model_deploy.py").read_text()
     assert '"--restart", "unless-stopped"' not in deploy and "resource_guard.docker_run_args" in deploy
+
+
+def test_chai1_and_boltz2_cloud_gpu_gets_64gb_and_local_keeps_variable_with_recommendation(monkeypatch):
+    monkeypatch.delenv("PHONOS_MODEL_MEMORY_GB", raising=False)
+    monkeypatch.delenv("PHONOS_MODEL_MEMORY_GB_CHAI1", raising=False)
+    monkeypatch.delenv("PHONOS_MODEL_MEMORY_GB_BOLTZ2", raising=False)
+
+    for mid in ("chai1", "boltz2"):
+        model = CATALOG_BY_ID[mid]
+        # Cloud GPU (e.g. 218 GB Nebius VM) automatically allocates 64 GB even when co-located
+        cloud = rg.plan_memory(model, 218 * GIB, gpu=True, committed=64 * GIB, cloud_gpu=True)
+        assert cloud["limit"] == 64 * GIB
+        assert cloud["recommendation"] == ""
+
+        # Cloud GPU with tighter remaining headroom gracefully caps to remaining space above default need
+        tight = rg.plan_memory(model, 96 * GIB, gpu=True, committed=48 * GIB, cloud_gpu=True)
+        assert tight["limit"] == 40 * GIB  # safe_cap(96) = 88, avail = 40 >= default 20
+
+        # Local desktop keeps safe 20 GB default and surfaces 64 GB recommendation
+        local = rg.plan_memory(model, 64 * GIB, gpu=True, cloud_gpu=False)
+        assert local["limit"] == 20 * GIB
+        assert local["recommended_gb"] == 64
+        assert "64 GB RAM is recommended" in local["recommendation"]
+
+        # Local explicit variable override works and clears recommendation once >= 64 GB
+        local_custom = rg.plan_memory(model, 96 * GIB, gpu=True, requested_gb=64, cloud_gpu=False)
+        assert local_custom["limit"] == 64 * GIB
+        assert local_custom["recommendation"] == ""
+
+    # Per-model and global local env vars work for variable local limits
+    monkeypatch.setenv("PHONOS_MODEL_MEMORY_GB", "36")
+    assert rg.plan_memory(CATALOG_BY_ID["boltz2"], 96 * GIB, gpu=True)["limit"] == 36 * GIB
+    monkeypatch.setenv("PHONOS_MODEL_MEMORY_GB_CHAI1", "48")
+    assert rg.plan_memory(CATALOG_BY_ID["chai1"], 96 * GIB, gpu=True)["limit"] == 48 * GIB
+    assert rg.plan_memory(CATALOG_BY_ID["boltz2"], 96 * GIB, gpu=True)["limit"] == 36 * GIB

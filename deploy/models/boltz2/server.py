@@ -183,6 +183,7 @@ def build_command(body, spec_path, out_dir):
            "--step_scale", str(_number(body, "step_scale", 1.638, float, 0.5, 5.0)),
            "--sampling_steps_affinity", str(_number(body, "sampling_steps_affinity", 200, int, 10, 1000)),
            "--diffusion_samples_affinity", str(_number(body, "diffusion_samples_affinity", 5, int, 1, 10)),
+           "--num_workers", "0",
            "--accelerator", "gpu" if DEVICE == "cuda" else "cpu"]
     if not _flag(body.get("without_potentials"), False):
         cmd.append("--use_potentials")

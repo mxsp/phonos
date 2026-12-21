@@ -794,14 +794,11 @@
         (() => {
             const dialog = document.getElementById('release-dialog');
             const trigger = document.getElementById('release-open');
-            const key = 'phonos.release.v2.dismissed';
             trigger.addEventListener('click', () => dialog.showModal());
-            dialog.addEventListener('close', () => {
-                try { sessionStorage.setItem(key, '1'); } catch {}
-                trigger.focus({preventScroll:true});
-            });
-            try { if (sessionStorage.getItem(key)) return; } catch {}
-            dialog.showModal();
+            dialog.addEventListener('close', () => trigger.focus({preventScroll:true}));
+            // Opened automatically once per client IP (decided server-side); the
+            // "V2 release" button still reopens it on demand.
+            {% if show_release %}dialog.showModal();{% endif %}
         })();
     </script>
 </body>

@@ -66,6 +66,7 @@ CATALOG: List[Dict[str, Any]] = [
         "weights": "Downloaded by `boltz` on first run (~6 GB)",
         "code": "github.com/jwohlwend/boltz",
         "gpu": "recommended", "min_vram_gb": 16, "min_ram_gb": 32,
+        "cloud_gpu_ram_gb": 64, "recommended_gpu_ram_gb": 64,
         "cpu_note": "CPU mode works but is very slow (tens of minutes per complex).",
         "disk_gb": 25,
         "deployable": True,

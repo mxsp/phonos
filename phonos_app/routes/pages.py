@@ -227,7 +227,16 @@ def index():
         needs_setup = int((dict(row).get("cnt") if hasattr(row, "keys") else row[0]) or 0) == 0
     except Exception:  # noqa: BLE001 - landing page must always render
         pass
-    return render_template('index.html', version=__version__, instance_name=instance_name, needs_setup=needs_setup)
+    show_release = False
+    try:
+        from ..helpers.release_notice import client_ip, should_show_and_mark
+        show_release = should_show_and_mark(
+            "v2", client_ip(request, bool(getattr(Config, "TRUST_PROXY", False)))
+        )
+    except Exception:  # noqa: BLE001 - never block the landing page
+        pass
+    return render_template('index.html', version=__version__, instance_name=instance_name,
+                           needs_setup=needs_setup, show_release=show_release)
 
 # Demo route disabled - users must register/login
 # @app.route('/demo')

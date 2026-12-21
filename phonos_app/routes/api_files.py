@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import errno
 import gzip
 import io
 import json
@@ -509,6 +510,45 @@ def _resolve_job_artifact_dir(
     return fallback_dir
 
 
+def _publish_scanned_upload(source, destination):
+    """Publish without replacing an earlier upload, including on non-linkable volumes."""
+    try:
+        os.link(source, destination)
+        return
+    except OSError as exc:
+        if exc.errno not in (errno.ENOTSUP, errno.EPERM, errno.ENOSYS, errno.EXDEV):
+            raise
+
+    # Only clean up a file we opened ourselves. An exclusive open rejects conflicts.
+    with open(source, 'rb') as scanned:
+        output = open(destination, 'xb')
+        try:
+            with output:
+                shutil.copyfileobj(scanned, output)
+        except Exception:
+            os.unlink(destination)
+            raise
+
+
+def _stage_project_upload(file, destination, filename, user_id):
+    """Scan a private staging file before exposing it at its final name."""
+    temp_path = os.path.join(os.path.dirname(destination), f".upload-{uuid.uuid4().hex}.tmp")
+    try:
+        file.save(temp_path, buffer_size=64 * 1024)
+        safe, message = scan_upload(temp_path, filename, user_id, request.remote_addr)
+        if not safe:
+            return message, 400
+        try:
+            _publish_scanned_upload(temp_path, destination)
+        except FileExistsError:
+            return 'A file with this name already exists in this location.', 409
+    finally:
+        try:
+            os.unlink(temp_path)
+        except FileNotFoundError:
+            pass  # The scanner may have removed a rejected file.
+
+
 @app.route('/api/files/upload', methods=['POST'])
 @login_required
 @csrf_protect
@@ -575,24 +615,15 @@ def upload_file_manager():
                 'storage': storage_state
             }), 507
 
-        # Save to temporary location first
-        temp_path = file_path + '.tmp'
-        file.save(temp_path)
+        failure = _stage_project_upload(file, file_path, filename, user_id)
+        if failure:
+            message, status = failure
+            return jsonify({'status': 'error', 'message': message}), status
 
-        # Scan the file
-        is_safe, message = scan_upload(temp_path, filename, user_id, request.remote_addr)
-        if not is_safe:
-            # temp_path is automatically deleted by scan_upload
-            return jsonify({'status': 'error', 'message': message}), 400
-
-        # Move to final location only if safe
-        os.rename(temp_path, file_path)
-
-        notes = request.form.get('notes', None)
-        # Sanitize notes for XSS protection
-        sanitized_notes = sanitize_html(notes) if notes else None
-        db.execute('BEGIN')
         try:
+            notes = request.form.get('notes', None)
+            sanitized_notes = sanitize_html(notes) if notes else None
+            db.execute('BEGIN')
             cursor = db.execute('INSERT INTO files (project_id, creator_id, name, path, size, notes) VALUES (%s, %s, %s, %s, %s, %s) RETURNING id',
                                 (project_id, user_id, filename, file_path, file_size, sanitized_notes))
             result = cursor.fetchone()
@@ -616,6 +647,14 @@ def upload_file_manager():
                 logger.warning(f"Failed to track file upload event: {e}")
 
             db.commit()
+        except Exception:
+            db.rollback()
+            if os.path.exists(file_path):
+                os.remove(file_path)
+            logger.error(f"Failed to upload file for user {user_id}.", exc_info=True)
+            return jsonify({'status': 'error', 'message': 'An internal error occurred during file upload.'}), 500
+        # A failed response lookup must never delete a committed upload.
+        try:
             new_file = db.execute("SELECT id, name, size, created_at, notes, project_id, 'upload' as type, NULL as job_id FROM files WHERE id = %s",
                                   (file_id,)).fetchone()
             if not new_file:
@@ -629,11 +668,8 @@ def upload_file_manager():
                 file_dict['created_at'] = file_dict['created_at'].isoformat()
             return jsonify({'status': 'success', 'file': file_dict}), 201
         except Exception:
-            db.rollback()
-            if os.path.exists(file_path):
-                os.remove(file_path)
-            logger.error(f"Failed to upload file for user {user_id}.", exc_info=True)
-            return jsonify({'status': 'error', 'message': 'An internal error occurred during file upload.'}), 500
+            logger.warning("Upload committed but metadata lookup failed for file %s", file_id, exc_info=True)
+            return jsonify({'status': 'success', 'message': 'File uploaded successfully'}), 201
     else:
         return jsonify({'status': 'error', 'message': 'File type not allowed.'}), 400
 
@@ -848,36 +884,28 @@ def handle_project_files(project_id):
                 'storage': storage_state
             }), 507
 
-        # Save to temporary location first
-        temp_path = file_path + '.tmp'
-        file.save(temp_path)
+        failure = _stage_project_upload(file, file_path, filename, user_id)
+        if failure:
+            message, status = failure
+            return jsonify({'status': 'error', 'message': message}), status
 
-        # Scan the file
-        is_safe, message = scan_upload(temp_path, filename, user_id, request.remote_addr)
-        if not is_safe:
-            # temp_path is automatically deleted by scan_upload
-            return jsonify({'status': 'error', 'message': message}), 400
-
-        # Move to final location only if safe
-        os.rename(temp_path, file_path)
-
-        notes = request.form.get('notes', None)
-        # Sanitize notes for XSS protection
-        sanitized_notes = sanitize_html(notes) if notes else None
-        db.execute('BEGIN')
         try:
+            notes = request.form.get('notes')
+            sanitized_notes = sanitize_html(notes) if notes else None
+            db.execute('BEGIN')
             cursor = db.execute('INSERT INTO files (project_id, creator_id, name, path, size, notes) VALUES (%s, %s, %s, %s, %s, %s) RETURNING id',
                                 (project_id, user_id, filename, file_path, file_size, sanitized_notes))
             inserted_row = cursor.fetchone()
             new_file_id = inserted_row['id'] if inserted_row else None
             db.execute('UPDATE users SET storage_used = storage_used + %s WHERE id = %s', (file_size, user_id))
-            db.commit()
             new_file = db.execute("SELECT id, name as filename, size, created_at, notes, project_id, 'upload' as type, NULL as job_id FROM files WHERE id = %s",
                                   (new_file_id,)).fetchone()
             file_dict = dict(new_file)
             # Convert datetime to ISO format string for JSON serialization
             if file_dict.get('created_at') and hasattr(file_dict['created_at'], 'isoformat'):
                 file_dict['created_at'] = file_dict['created_at'].isoformat()
+
+            db.commit()
 
             # Record project history snapshot
             try:
@@ -1026,21 +1054,9 @@ def bulk_upload_project_files(project_id):
             file_path = file_info['path']
             file_size = file_info['size']
 
-            # Save to temporary location first (chunked write for large files)
-            temp_path = file_path + '.tmp'
-
-            # Use chunked writing for better memory efficiency
-            CHUNK_SIZE = 64 * 1024  # 64KB chunks
-            with open(temp_path, 'wb') as f:
-                while True:
-                    chunk = file.read(CHUNK_SIZE)
-                    if not chunk:
-                        break
-                    f.write(chunk)
-
-            # Scan the file
-            is_safe, message = scan_upload(temp_path, filename, user_id, request.remote_addr)
-            if not is_safe:
+            failure = _stage_project_upload(file, file_path, filename, user_id)
+            if failure:
+                message, _ = failure
                 failed_files.append({'filename': filename, 'reason': message})
                 # Emit progress update
                 try:
@@ -1057,9 +1073,6 @@ def bulk_upload_project_files(project_id):
                 except Exception:
                     pass
                 continue
-
-            # Move to final location
-            os.rename(temp_path, file_path)
 
             uploaded_files.append({
                 'filename': filename,
@@ -1085,18 +1098,11 @@ def bulk_upload_project_files(project_id):
         except Exception as e:
             logger.error(f"Error uploading file {file_info['filename']}: {e}", exc_info=True)
             failed_files.append({'filename': file_info['filename'], 'reason': str(e)})
-            # Clean up temp file if it exists
-            temp_path = file_info['path'] + '.tmp'
-            if os.path.exists(temp_path):
-                try:
-                    os.remove(temp_path)
-                except Exception:
-                    pass
 
     # Batch insert into database using executemany for better performance
     if uploaded_files:
-        db.execute('BEGIN')
         try:
+            db.execute('BEGIN')
             # Get common notes for all files (optional)
             notes = request.form.get('notes', None)
             sanitized_notes = sanitize_html(notes) if notes else None
@@ -1117,8 +1123,6 @@ def bulk_upload_project_files(project_id):
             db.execute('UPDATE users SET storage_used = storage_used + %s WHERE id = %s',
                       (total_uploaded_size, user_id))
 
-            db.commit()
-
             # Fetch inserted files for response
             file_paths = [f['path'] for f in uploaded_files]
             placeholders = ','.join(['%s'] * len(file_paths))
@@ -1134,6 +1138,7 @@ def bulk_upload_project_files(project_id):
                     file_dict['created_at'] = file_dict['created_at'].isoformat()
                 inserted_files_list.append(file_dict)
 
+            db.commit()
             # Emit completion
             try:
                 socketio.emit('bulk_upload_progress', {

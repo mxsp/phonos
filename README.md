@@ -1,7 +1,7 @@
 # Phonos — Self-Hosted Molecular Discovery, 3D Structure & Bio-AI Workbench
 
 > [!CAUTION]
-> **ACTIVE BETA RELEASE (`v2.0.006`) — STILL IN DEVELOPMENT:** Phonos is still a beta release and has many known issues, rough edges, and breaking changes that are actively being worked on. Expect bugs and incomplete features.
+> **ACTIVE BETA RELEASE (`v2.0.007`) — STILL IN DEVELOPMENT:** Phonos is still a beta release and has many known issues, rough edges, and breaking changes that are actively being worked on. Expect bugs and incomplete features.
 
 > **Research Use Only (RUO):** Phonos and all computational outputs are strictly for **non-clinical research and educational use** — never for clinical diagnosis, patient treatment, or unvalidated wet-lab synthesis. See [DISCLAIMER.md](./DISCLAIMER.md) and [THIRD_PARTY_LICENSES.md](./THIRD_PARTY_LICENSES.md) (note: upstream NVIDIA MolMIM endpoints are restricted to non-commercial R&D).  
 > **License:** Source-available for **non-commercial academic, personal, and research use** under the **Phonos Non-Commercial Source License v1.0** — see [LICENSE](./LICENSE). Copyright (c) 2026 [FyreFlySystems GbR](https://fyreflysystems.de).
@@ -85,6 +85,7 @@ Operators can publish their own terms, privacy policy and imprint using the [leg
 | **Genomics** | **AlphaGenome** | `8121` | Apache-2.0 code / DeepMind Model Terms (non-commercial, HF gated) | Required (24 GB+ VRAM) | Yes (`alphagenome`) + Hosted API | Regulatory tracks & variant effects up to 1 Mb DNA; runs via hosted Google DeepMind API (`ALPHAGENOME_API_KEY`) or self-hosted JAX container (`google/alphagenome-all-folds`) |
 | **Genomics** | **DNABERT-2** | `8125` | Apache-2.0 (Hugging Face page declares none; verify) | Optional (CPU supported) | Yes (`dnabert2`) | DNA sequence embeddings |
 | **Genomics** | **Nucleotide Transformer v2** | `8126` | CC-BY-NC-SA-4.0 (non-commercial; terms must be accepted before deploy) | Optional (CPU supported) | Yes (`nucleotide-transformer`) | 50M / 100M / 250M / 500M genomic embeddings |
+| **Genomics** | **SegmentNT** | `8136` | CC-BY-NC-SA-4.0 (non-commercial; terms must be accepted before deploy) | Recommended (CPU supported for up to 12 kb) | Yes (`segmentnt`) | Per-base annotation of a DNA sequence: genes, exons, UTRs, splice sites, promoters, enhancers |
 | **Embeddings / Search** | **ESM-2** / **AMPLIFY** / **ProtT5-XL** | `8113` / `8133` / `8130` | MIT / MIT / MIT + AFL-3.0 | Optional / Optional / Recommended | Yes (`esm2`, `amplify`, `prott5`) | Protein language-model embeddings & zero-shot mutation scoring |
 | **Embeddings / Search** | **Foldseek** | `8127` | GPL-3.0 | None (CPU tool) | Yes (`foldseek`) | Fast structural similarity search against PDB (~1 GB auto-fetched) |
 | **Embeddings / Search** | **ProstT5** | `8116` | MIT | Recommended (8 GB+ VRAM, ~24 GB RAM) | Yes (`prostt5`) | Sequence ↔ Foldseek 3Di structure tokens, inverse folding, embeddings (~11 GB weights) |

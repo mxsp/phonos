@@ -7,7 +7,7 @@
   "common": {
     "optionalParen": "(optional)",
     "phonos": "Phonos",
-    "version": "v2.0.006",
+    "version": "v2.0.007",
     "loading": "Loading...",
     "error": "Error",
     "success": "Success",

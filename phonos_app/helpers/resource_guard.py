@@ -77,6 +77,32 @@ def safe_cap(total: int) -> int:
     return max(512 * MIB, int(total) - reserve_bytes(int(total)))
 
 
+def env_memory_override_gb(model_id: str) -> Optional[float]:
+    """Optional local env override: ``PHONOS_MODEL_MEMORY_GB_<ID>`` then ``PHONOS_MODEL_MEMORY_GB``."""
+    mid = "".join(ch if ch.isalnum() else "_" for ch in str(model_id or "").upper()).strip("_")
+    keys = [f"PHONOS_MODEL_MEMORY_GB_{mid}", "PHONOS_MODEL_MEMORY_GB"] if mid else ["PHONOS_MODEL_MEMORY_GB"]
+    for key in keys:
+        raw = os.environ.get(key, "").strip()
+        if not raw:
+            continue
+        try:
+            val = float(raw)
+        except ValueError:
+            logger.warning("Ignoring %s=%r", key, raw)
+            continue
+        if 1.0 <= val <= 2048.0:
+            return val
+        logger.warning("Ignoring out-of-range %s=%r", key, raw)
+    return None
+
+
+def recommended_memory_bytes(model: Dict[str, Any], *, gpu: bool) -> int:
+    """Recommended container RAM for large inputs (e.g. 64 GB for 1,000–2,000-residue Chai-1/Boltz-2)."""
+    key = "recommended_gpu_ram_gb" if gpu else "recommended_cpu_ram_gb"
+    val = model.get(key)
+    return int(float(val) * GIB) if val else 0
+
+
 def model_need_bytes(model: Dict[str, Any], gpu: bool) -> int:
     """Host RAM a model needs: ``cpu_ram_gb`` (or ``min_ram_gb``) on CPU, about half of that with a GPU."""
     base = float(model.get("min_ram_gb") or 4)
@@ -88,25 +114,50 @@ def model_need_bytes(model: Dict[str, Any], gpu: bool) -> int:
 
 
 def plan_memory(model: Dict[str, Any], total: int, *, gpu: bool, requested_gb: Optional[float] = None,
-                committed: int = 0, ncpu: int = 0) -> Dict[str, Any]:
+                committed: int = 0, ncpu: int = 0, cloud_gpu: bool = False) -> Dict[str, Any]:
     """The memory limit (and CPU count) for a model container, or ``ResourceError``.
 
     ``total`` is the Docker host's memory, ``committed`` the limits of guarded containers already running
-    there (without the one being replaced).
+    there (without the one being replaced). When ``cloud_gpu`` is True and no explicit limit was given,
+    models that declare ``cloud_gpu_ram_gb`` automatically receive that headroom (capped by the host's
+    available budget). On local hosts, ``requested_gb`` or ``PHONOS_MODEL_MEMORY_GB[_<ID>]`` lets the
+    limit vary while ``plan["recommendation"]`` surfaces the recommended RAM for large complexes.
     """
     name = model.get("name") or model.get("id") or "This model"
+    mid = str(model.get("id") or "")
     need = model_need_bytes(model, gpu)
-    plan: Dict[str, Any] = {"need": need, "total": int(total or 0), "warning": ""}
+    rec = recommended_memory_bytes(model, gpu=gpu)
+    cloud_gb = float(model.get("cloud_gpu_ram_gb") or 0) if (cloud_gpu and gpu) else 0.0
+    eff_requested_gb = requested_gb
+    if eff_requested_gb is None and not cloud_gpu:
+        eff_requested_gb = env_memory_override_gb(mid)
+    plan: Dict[str, Any] = {
+        "need": need,
+        "total": int(total or 0),
+        "warning": "",
+        "recommendation": "",
+        "recommended_gb": int(round(rec / GIB)) if rec else 0,
+    }
     if not total:  # unknown host size: still never unlimited
-        limit = int(requested_gb * GIB) if requested_gb else int(need * 1.25)
+        if eff_requested_gb:
+            limit = int(float(eff_requested_gb) * GIB)
+        elif cloud_gb:
+            limit = max(int(need * 1.25), int(cloud_gb * GIB))
+        else:
+            limit = int(need * 1.25)
         plan.update(limit=limit, cap=0, cpus=_cpus(ncpu))
         plan["warning"] = "The host's memory size is unknown; the limit was set from the model's needs."
+        if rec and limit < rec and not cloud_gpu:
+            plan["recommendation"] = (
+                f"{_gb(rec)} GB RAM is recommended for large complexes (1,000–2,000 residues); "
+                f"current limit is {_gb(limit)} GB. Set Memory limit (GB) or PHONOS_MODEL_MEMORY_GB to raise it."
+            )
         return plan
     cap = safe_cap(total)
     plan["cap"] = cap
     device = "with a GPU" if gpu else "on CPU"
-    if requested_gb:
-        limit = int(float(requested_gb) * GIB)
+    if eff_requested_gb:
+        limit = int(float(eff_requested_gb) * GIB)
         if limit > cap:
             raise ResourceError(
                 f"A {_gb(limit)} GB limit is more than this Docker host can give safely: it has {_gb(total)} GB "
@@ -121,11 +172,25 @@ def plan_memory(model: Dict[str, Any], total: int, *, gpu: bool, requested_gb: O
                 f"Phonos keeps {_gb(total - cap)} GB free for the system (at most {_gb(cap)} GB for models). "
                 "Starting it would freeze the machine. Use a GPU or a larger machine, or set a memory limit "
                 "yourself to try anyway.")
-        limit = min(cap, int(need * 1.25))
+        default_limit = min(cap, int(need * 1.25))
+        if cloud_gb:
+            cloud_target = min(cap, int(cloud_gb * GIB))
+            avail = max(0, cap - committed)
+            limit = max(default_limit, min(cloud_target, avail))
+        else:
+            limit = default_limit
     if committed + limit > cap:
         raise ResourceError(
             f"Running model containers already reserve {_gb(committed)} GB of the {_gb(cap)} GB Phonos allows "
             f"on this host; {name} needs {_gb(limit)} GB more. Stop another model first.")
+    if rec and limit < rec and not cloud_gpu:
+        max_avail = max(limit, cap - committed)
+        env_var = f"PHONOS_MODEL_MEMORY_GB_{mid.upper()}" if mid else "PHONOS_MODEL_MEMORY_GB"
+        plan["recommendation"] = (
+            f"{_gb(rec)} GB RAM is recommended for large complexes (1,000–2,000 residues); "
+            f"current local limit is {_gb(limit)} GB (host allows up to {_gb(max_avail)} GB). "
+            f"Set Memory limit (GB) or {env_var} to adjust."
+        )
     plan.update(limit=limit, cpus=_cpus(ncpu))
     return plan
 

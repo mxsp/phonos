@@ -215,11 +215,43 @@ const FileUploadPreview = {
             dragCounter = 0;
             dropzone.classList.remove('dragging');
 
-            const files = Array.from(e.dataTransfer.files);
-            for (const file of files) {
-                this.handleFile(file, config, previewPanel, dropzone);
-            }
+            this.filesFromDataTransfer(e.dataTransfer).then((files) => {
+                if (!files.length) {
+                    this.showError(previewPanel, 'Nothing readable was dropped. Drag files from your file manager, or use Browse.');
+                    return;
+                }
+                for (const file of files) {
+                    this.handleFile(file, config, previewPanel, dropzone);
+                }
+            });
         });
+    },
+
+    /**
+     * Files from a drop, with dropped folders expanded to the files inside them.
+     * Entries must be taken synchronously, before the drop handler returns.
+     */
+    async filesFromDataTransfer(dt) {
+        const items = Array.from((dt && dt.items) || []);
+        const entries = items.map((it) => (it.kind === 'file' && it.webkitGetAsEntry) ? it.webkitGetAsEntry() : null);
+        const plain = Array.from((dt && dt.files) || []);
+        if (!entries.some((en) => en && en.isDirectory)) return plain;
+        const out = [];
+        const walk = async (entry) => {
+            if (!entry) return;
+            if (entry.isFile) {
+                await new Promise((res) => entry.file((f) => { out.push(f); res(); }, () => res()));
+            } else if (entry.isDirectory) {
+                const reader = entry.createReader();
+                let batch;
+                do {
+                    batch = await new Promise((res) => reader.readEntries(res, () => res([])));
+                    for (const child of batch) await walk(child);
+                } while (batch.length);
+            }
+        };
+        for (const en of entries) await walk(en);
+        return out;
     },
 
     /**
@@ -265,50 +297,24 @@ const FileUploadPreview = {
 
             // Parse file based on type
             const fileType = this.detectFileType(file.name, config.previewType);
-            let parsedData = null;
-
-            switch (fileType) {
-                case 'fasta':
-                    parsedData = this.parsers.fasta(content);
-                    break;
-                case 'pdb':
-                    parsedData = this.parsers.pdb(content);
-                    break;
-                case 'cif':
-                    parsedData = this.parsers.cif(content);
-                    break;
-                case 'smiles':
-                    parsedData = this.parsers.smiles(content);
-                    break;
-                case 'text':
-                default:
-                    parsedData = this.parsers.text(content);
-                    break;
-            }
-
-            parsedData.fileName = file.name;
-            parsedData.fileSize = file.size;
-            parsedData.fileType = fileType;
-            parsedData.rawContent = content;
+            const parsedData = this.parseContent(content, fileType, file);
 
             // Additional validation if sequence type specified
-            if (config.validateSequenceType && parsedData.sequence) {
-                const seqValidation = this.validators.sequence(parsedData.sequence, config.validateSequenceType);
-                if (!seqValidation.valid) {
-                    this.hideLoading(dropzone);
-                    this.showError(previewPanel, seqValidation.errors[0]);
-                    config.onError({ message: seqValidation.errors[0], file, parsedData });
-                    return;
-                }
+            const invalid = this.validateParsed(parsedData, config);
+            if (invalid) {
+                this.hideLoading(dropzone);
+                this.showError(previewPanel, invalid);
+                config.onError({ message: invalid, file, parsedData });
+                return;
             }
 
             // Hide loading, show success
             this.hideLoading(dropzone);
             this.showSuccess(dropzone);
 
-            // Render preview
+            // Render preview (sequence and text files open in an editor; edits are handed back to the form)
             if (config.showPreview) {
-                this.renderPreview(parsedData, previewPanel, fileType);
+                this.renderPreview(parsedData, previewPanel, fileType, { file, config });
             }
 
             // Callback
@@ -324,18 +330,124 @@ const FileUploadPreview = {
     /**
      * Read file content
      */
-    readFile(file) {
-        return new Promise((resolve, reject) => {
+    async readFile(file) {
+        const viaReader = () => new Promise((resolve, reject) => {
             const reader = new FileReader();
             reader.onload = (e) => resolve(e.target.result);
-            reader.onerror = (e) => reject(new Error('Failed to read file'));
+            reader.onerror = () => reject(reader.error || new Error('read error'));
             reader.readAsText(file);
         });
+        let lastError = null;
+        // Three read paths: some browsers fail one but not another.
+        for (const attempt of [
+            viaReader,
+            () => file.text(),
+            async () => new TextDecoder().decode(await file.arrayBuffer()),
+        ]) {
+            try { return await attempt(); } catch (err) { lastError = err; }
+        }
+        throw new Error(this.describeReadError(file, lastError));
+    },
+
+    /** Human explanation for a file the browser refuses to read. */
+    describeReadError(file, err) {
+        const name = (err && err.name) || 'Error';
+        const looksLikeFolder = file && !file.type && (file.size === 0 || file.size % 4096 === 0) && !/\.[A-Za-z0-9]{1,8}$/.test(file.name || '');
+        if (looksLikeFolder) {
+            return `"${file.name}" looks like a folder. Drop the files inside it instead.`;
+        }
+        return `The browser could not read "${file && file.name}" (${name}). ` +
+            'This happens with files inside an archive, in the trash, on a phone or network location (sftp/smb), ' +
+            'a file that changed after you picked it, or a file owned by another user (e.g. created with sudo): ' +
+            'the snap builds of Firefox and Chromium may only open files you own. ' +
+            'Copy it to a local folder (e.g. Downloads) as yourself and drop the copy, or use Browse.';
     },
 
     /**
      * Detect file type from filename and config
      */
+    /** Parse file text by type; 'sequence' (what job forms ask for) is read as FASTA or plain sequence. */
+    parseContent(content, fileType, file) {
+        let parsedData;
+        switch (fileType) {
+            case 'fasta':
+            case 'sequence':
+                parsedData = this.parsers.fasta(content);
+                break;
+            case 'pdb':
+                parsedData = this.parsers.pdb(content);
+                break;
+            case 'cif':
+                parsedData = this.parsers.cif(content);
+                break;
+            case 'smiles':
+                parsedData = this.parsers.smiles(content);
+                break;
+            case 'text':
+            default:
+                parsedData = this.parsers.text(content);
+                break;
+        }
+        parsedData.fileName = file ? file.name : '';
+        parsedData.fileSize = file ? file.size : 0;
+        parsedData.fileType = fileType;
+        parsedData.rawContent = content;
+        return parsedData;
+    },
+
+    /** First problem with parsed sequence data, or '' when it is fine. Every FASTA record is checked. */
+    validateParsed(parsedData, config) {
+        if (!parsedData) return 'Nothing to read';
+        if (Array.isArray(parsedData.records)) {
+            if (!parsedData.records.length) return 'No sequence found in the file';
+            if (!config.validateSequenceType) return '';
+            for (const rec of parsedData.records) {
+                const check = this.validators.sequence(rec.sequence, config.validateSequenceType);
+                if (!check.valid) {
+                    return parsedData.records.length > 1 ? `${rec.name}: ${check.errors[0]}` : check.errors[0];
+                }
+            }
+            return '';
+        }
+        if (config.validateSequenceType && parsedData.sequence) {
+            const check = this.validators.sequence(parsedData.sequence, config.validateSequenceType);
+            if (!check.valid) return check.errors[0];
+        }
+        return '';
+    },
+
+    /** Records of a FASTA text: [{name, header, sequence}]; text without '>' is one record. ';' lines are comments. */
+    splitFastaRecords(content) {
+        const records = [];
+        let current = null;
+        String(content || '').replace(/^﻿/, '').split(/\r\n|\r|\n/).forEach((raw) => {
+            const line = raw.trim();
+            if (!line || line.startsWith(';')) return;
+            if (line.startsWith('>')) {
+                const header = line.substring(1).trim();
+                current = { header, name: header.split(/\s+/)[0] || '', sequence: '' };
+                records.push(current);
+                return;
+            }
+            if (!current) {
+                current = { header: '', name: '', sequence: '' };
+                records.push(current);
+            }
+            current.sequence += line.replace(/[^A-Za-z*-]/g, '').toUpperCase();
+        });
+        const filled = records.filter((r) => r.sequence);
+        filled.forEach((r, i) => { if (!r.name) r.name = filled.length > 1 ? `Sequence ${i + 1}` : 'Sequence'; });
+        return filled;
+    },
+
+    /** FASTA text from records (60 residues a line). */
+    formatFasta(records) {
+        return (records || []).map((r) => {
+            const lines = (r.sequence || '').match(/.{1,60}/g) || [''];
+            return `>${r.header || r.name || 'Sequence'}\n${lines.join('\n')}`;
+        }).join('\n') + '\n';
+    },
+
     detectFileType(filename, previewTypeHint) {
         if (previewTypeHint !== 'auto') {
             return previewTypeHint;
@@ -356,12 +468,22 @@ const FileUploadPreview = {
     /**
      * Render preview based on file type
      */
-    renderPreview(data, panel, fileType) {
+    renderPreview(data, panel, fileType, ctx = null) {
         const contentDiv = panel.querySelector('.preview-content');
         contentDiv.textContent = ''; // Clear safely
 
+        const editable = ctx && (fileType === 'fasta' || fileType === 'sequence' || fileType === 'text');
+        if (editable) {
+            this.renderEditor(data, contentDiv, fileType, ctx);
+            panel.style.display = 'block';
+            panel.classList.add('slide-in');
+            setTimeout(() => panel.classList.remove('slide-in'), 300);
+            return;
+        }
+
         switch (fileType) {
             case 'fasta':
+            case 'sequence':
                 this.renderers.sequence(data, contentDiv);
                 break;
             case 'pdb':
@@ -382,6 +504,147 @@ const FileUploadPreview = {
         setTimeout(() => panel.classList.remove('slide-in'), 300);
     },
 
+    /**
+     * Editable preview: the file text in a textarea. Edits are parsed again (debounced) and handed to
+     * config.onFileEdited (default: onFileSelected), so the form always holds what the preview shows.
+     * A FASTA with several records lists each record; the form decides what to do with them.
+     */
+    renderEditor(data, container, fileType, ctx) {
+        const { file, config } = ctx;
+        const original = String(data.rawContent || '');
+        const isSequence = fileType === 'fasta' || fileType === 'sequence';
+
+        const wrap = document.createElement('div');
+        wrap.className = 'fup-editor';
+
+        const bar = document.createElement('div');
+        bar.className = 'fup-editor-bar';
+        const status = document.createElement('div');
+        status.className = 'fup-editor-status';
+        status.setAttribute('role', 'status');
+        status.setAttribute('aria-live', 'polite');
+        const actions = document.createElement('div');
+        actions.className = 'fup-editor-actions';
+        const resetBtn = document.createElement('button');
+        resetBtn.type = 'button';
+        resetBtn.className = 'btn btn-ghost btn-xs fup-editor-reset';
+        resetBtn.textContent = 'Undo edits';
+        resetBtn.disabled = true;
+        actions.appendChild(resetBtn);
+        if (isSequence) {
+            const tidyBtn = document.createElement('button');
+            tidyBtn.type = 'button';
+            tidyBtn.className = 'btn btn-ghost btn-xs fup-editor-tidy';
+            tidyBtn.textContent = 'Clean up';
+            tidyBtn.title = 'Rewrite as FASTA: one header per sequence, 60 residues a line, invalid characters removed';
+            actions.appendChild(tidyBtn);
+            tidyBtn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                const recs = this.splitFastaRecords(textarea.value);
+                if (!recs.length) return;
+                textarea.value = this.formatFasta(recs);
+                apply();
+            });
+        }
+        bar.appendChild(status);
+        bar.appendChild(actions);
+
+        const label = document.createElement('label');
+        label.className = 'fup-editor-label';
+        const editorId = `fup-editor-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        label.htmlFor = editorId;
+        label.textContent = isSequence ? 'Edit the sequences (FASTA). Changes go straight into the form.' : 'Edit the file. Changes go straight into the form.';
+
+        const textarea = document.createElement('textarea');
+        textarea.id = editorId;
+        textarea.className = 'form-textarea fup-editor-text';
+        textarea.spellcheck = false;
+        textarea.rows = Math.min(14, Math.max(5, original.split(/\r\n|\r|\n/).length + 1));
+        textarea.value = original;
+
+        const records = document.createElement('ol');
+        records.className = 'fup-editor-records';
+
+        wrap.appendChild(bar);
+        wrap.appendChild(label);
+        wrap.appendChild(textarea);
+        if (isSequence) wrap.appendChild(records);
+        container.appendChild(wrap);
+
+        const showRecords = (parsed) => {
+            records.textContent = '';
+            if (!isSequence || !parsed.records || parsed.records.length < 2) {
+                records.hidden = true;
+                return;
+            }
+            records.hidden = false;
+            parsed.records.forEach((rec) => {
+                const li = document.createElement('li');
+                const name = document.createElement('span');
+                name.className = 'fup-rec-name';
+                name.textContent = rec.name;
+                name.title = rec.header || rec.name;
+                const len = document.createElement('span');
+                len.className = 'fup-rec-len';
+                len.textContent = `${rec.sequence.length.toLocaleString()} residues`;
+                li.appendChild(name);
+                li.appendChild(len);
+                records.appendChild(li);
+            });
+        };
+
+        const describe = (parsed) => {
+            if (!isSequence) return `${parsed.lineCount} lines · ${parsed.charCount.toLocaleString()} characters`;
+            const n = parsed.recordCount || 0;
+            if (n > 1) return `${n} sequences · ${parsed.totalLength.toLocaleString()} residues in total`;
+            return `1 sequence · ${(parsed.length || 0).toLocaleString()} residues`;
+        };
+
+        const setStatus = (text, kind) => {
+            status.textContent = text;
+            status.className = 'fup-editor-status' + (kind ? ` ${kind}` : '');
+        };
+
+        let lastApplied = original;
+        const apply = () => {
+            const text = textarea.value;
+            resetBtn.disabled = text === original;
+            if (text === lastApplied) return;
+            const parsed = this.parseContent(text, fileType, file);
+            parsed.edited = text !== original;
+            const problem = this.validateParsed(parsed, config);
+            showRecords(parsed);
+            if (problem) {
+                setStatus(problem + ' — not applied yet', 'error');
+                textarea.setAttribute('aria-invalid', 'true');
+                return;
+            }
+            textarea.removeAttribute('aria-invalid');
+            lastApplied = text;
+            setStatus(describe(parsed) + (parsed.edited ? ' · edited' : ''), parsed.edited ? 'edited' : '');
+            const cb = typeof config.onFileEdited === 'function' ? config.onFileEdited : config.onFileSelected;
+            try { cb(file, parsed); } catch (err) { console.error('FileUploadPreview edit callback failed:', err); }
+        };
+
+        let timer = null;
+        textarea.addEventListener('input', () => {
+            clearTimeout(timer);
+            timer = setTimeout(apply, 350);
+        });
+        textarea.addEventListener('blur', () => { clearTimeout(timer); apply(); });
+        // Keep keystrokes in the editor (forms listen for Enter / Escape on the document).
+        textarea.addEventListener('keydown', (e) => e.stopPropagation());
+        textarea.addEventListener('click', (e) => e.stopPropagation());
+        resetBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            textarea.value = original;
+            apply();
+        });
+
+        showRecords(data);
+        setStatus(describe(data), '');
+    },
+
     // ==================== PARSERS ====================
 
     parsers: {
@@ -389,19 +652,25 @@ const FileUploadPreview = {
          * Parse FASTA file
          */
         fasta(content) {
-            const lines = content.split(/\r\n|\r|\n/);
-            const headers = [];
-            let sequence = '';
+            // Every record is kept: a multi-sequence file used to be glued into one sequence.
+            const records = FileUploadPreview.splitFastaRecords(content);
+            const headers = records.map((r) => r.header).filter(Boolean);
+            const first = records[0] || { name: 'Sequence', sequence: '' };
+            const sequence = first.sequence;
+            const stats = this.sequenceStats(sequence);
+            return {
+                ...stats,
+                sequence,
+                name: first.name,
+                headers,
+                records,
+                recordCount: records.length,
+                totalLength: records.reduce((sum, r) => sum + r.sequence.length, 0)
+            };
+        },
 
-            lines.forEach(line => {
-                line = line.trim();
-                if (line.startsWith('>')) {
-                    headers.push(line.substring(1));
-                } else if (line.length > 0) {
-                    sequence += line;
-                }
-            });
-
+        /** Length, composition, GC and residue-class shares of one sequence. */
+        sequenceStats(sequence) {
             // Sequence stats
             const length = sequence.length;
             const composition = {};
@@ -425,8 +694,6 @@ const FileUploadPreview = {
             }
 
             return {
-                sequence,
-                headers,
                 length,
                 composition,
                 gcContent: gcContent.toFixed(1),

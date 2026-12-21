@@ -777,12 +777,39 @@ def _upstream_call(rid: str, kid: str, mid: str, target: str, method: str, heade
         _queue_done(q_slot)
 
 
+def _wait_entry(entry: dict, timeout_s: float) -> None:
+    """Wait for ``entry['done']`` without freezing an unpatched eventlet HTTP hub.
+
+    When Flask-SocketIO runs in ``eventlet`` mode without ``eventlet.monkey_patch()``,
+    stdlib ``threading.Event.wait(50)`` blocks the entire OS event loop for 50 seconds,
+    starving concurrent result polls, health checks, and large response streams.
+    Yield cooperatively via ``socketio.sleep`` in that case.
+    """
+    if entry.get("done"):
+        return
+    try:
+        from ..app import socketio as _sio
+        is_eventlet = getattr(_sio, "async_mode", "") == "eventlet"
+    except Exception:  # noqa: BLE001
+        _sio = None
+        is_eventlet = False
+    if not is_eventlet:
+        entry["event"].wait(timeout_s)
+        return
+    deadline = time.monotonic() + float(timeout_s)
+    while not entry.get("done"):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        _sio.sleep(min(0.25, remaining))
+
+
 def _answer(rid: str):
     """The stored response once done (and forget it), else 202 with the id to poll."""
     entry = _RESULTS.get(rid)
     if entry is None:
         return _err("Unknown or expired request id.", 404, "not_found")
-    entry["event"].wait(WAIT_S)
+    _wait_entry(entry, WAIT_S)
     if not entry.get("done"):
         resp = jsonify({"status": "running", "request_id": rid, "retry_after": 2})
         resp.status_code = 202

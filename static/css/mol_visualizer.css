@@ -2249,3 +2249,178 @@
 }
 #mv-workbench #mol-vis-appearance-body .mol-vis-layer-color { border-radius:6px; height:24px; }
 #mv-workbench .mv-tab-btn.active:hover { color:var(--mv-accent-light); background:var(--mv-accent-soft); }
+
+/* ------------------------------------------------------------------
+   "Add Structure to 3D Scene" dialog (mounted on document.body, so the
+   #mv-workbench rules above do not reach it). Same surface, hairline,
+   radius and blue accent as the Open-a-structure card and the rest of
+   the app; replaces the older emerald / square / uppercase-mono look.
+   ------------------------------------------------------------------ */
+.mol-vis-add-modal-backdrop {
+    --am-card: var(--hig-surface, #1c1c1e);
+    --am-line: var(--hig-hairline, #ffffff19);
+    --am-muted: var(--hig-label-secondary, #aeaeb2);
+    --am-text: var(--hig-label, #f5f5f7);
+    --am-accent: var(--hig-accent, #0a84ff);
+    --am-accent-light: #76baff;
+    --am-accent-soft: var(--hig-accent-tint, #0a84ff29);
+    --am-fill: var(--hig-fill-subtle, #ffffff0d);
+    --am-fill-hover: var(--hig-fill-hover, #ffffff17);
+    background: rgba(0, 0, 0, 0.62);
+    -webkit-backdrop-filter: blur(6px);
+            backdrop-filter: blur(6px);
+    font-family: var(--hig-font-sans, system-ui);
+}
+.mol-vis-add-modal-backdrop .mol-vis-add-modal {
+    width: min(680px, 100%);
+    background: var(--am-card);
+    color: var(--am-text);
+    border: 1px solid var(--am-line);
+    border-radius: 18px;
+    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+}
+.mol-vis-add-modal-backdrop .mol-vis-add-modal-head {
+    padding: 16px 18px 12px;
+    border-bottom: 0;
+    background: transparent;
+    align-items: flex-start;
+}
+.mol-vis-add-modal-backdrop .mol-vis-add-modal-head > div > div:first-child {
+    font-size: 17px !important;
+    font-weight: 650 !important;
+    letter-spacing: -.02em;
+    color: var(--am-text) !important;
+}
+.mol-vis-add-modal-backdrop .mol-vis-add-modal-head > div > div:last-child {
+    font-size: 13px !important;
+    margin-top: 2px;
+    color: var(--am-muted) !important;
+}
+.mol-vis-add-modal-backdrop #mol-vis-add-modal-close {
+    width: 30px; height: 30px; padding: 0;
+    display: inline-flex; align-items: center; justify-content: center;
+    border-radius: 9px; font-size: 13px;
+    color: var(--am-muted); background: var(--am-fill); border: 0;
+}
+.mol-vis-add-modal-backdrop #mol-vis-add-modal-close:hover { background: var(--am-fill-hover); color: var(--am-text); }
+
+/* Segmented tabs instead of an underlined mono tab strip */
+.mol-vis-add-modal-backdrop .mol-vis-add-modal-tabs {
+    margin: 0 18px;
+    padding: 3px;
+    gap: 2px;
+    border: 0;
+    border-radius: 11px;
+    background: var(--am-fill);
+}
+.mol-vis-add-modal-backdrop .mol-vis-add-tab {
+    flex: 1;
+    padding: 7px 12px;
+    font: 600 13px/1.3 var(--hig-font-sans, system-ui);
+    letter-spacing: normal;
+    text-transform: none;
+    color: var(--am-muted);
+    border: 0;
+    border-radius: 8px;
+    transition: background .15s ease, color .15s ease;
+}
+.mol-vis-add-modal-backdrop .mol-vis-add-tab:hover { color: var(--am-text); }
+.mol-vis-add-modal-backdrop .mol-vis-add-tab.active {
+    color: var(--am-text);
+    background: var(--am-fill-hover);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, .25);
+}
+.mol-vis-add-modal-backdrop .mol-vis-add-modal-body { padding: 16px 18px 18px; }
+
+/* Labels, inputs */
+.mol-vis-add-modal-backdrop .mol-vis-field-label {
+    font: 550 12px/1.45 var(--hig-font-sans, system-ui);
+    letter-spacing: normal; text-transform: none; color: var(--am-muted);
+    margin-bottom: 6px;
+}
+.mol-vis-add-modal-backdrop :is(.form-select, .form-input) {
+    height: 34px; box-sizing: border-box;
+    padding: 0 10px !important;
+    font-size: 13px !important;
+    color: var(--am-text);
+    background: var(--am-fill);
+    border: 1px solid var(--am-line);
+    border-radius: 9px;
+}
+.mol-vis-add-modal-backdrop :is(.form-select, .form-input):focus {
+    outline: 0; border-color: var(--am-accent);
+    box-shadow: 0 0 0 3px var(--am-accent-soft);
+}
+.mol-vis-add-modal-backdrop .form-select option { background: var(--am-card); color: var(--am-text); }
+
+/* Filter chips */
+.mol-vis-add-modal-backdrop .lid-toolbar-btn {
+    padding: 5px 11px;
+    font: 550 12px/1.3 var(--hig-font-sans, system-ui);
+    color: var(--am-muted);
+    background: var(--am-fill);
+    border: 1px solid transparent;
+    border-radius: 999px;
+}
+.mol-vis-add-modal-backdrop .lid-toolbar-btn:hover {
+    background: var(--am-fill-hover); color: var(--am-text); border-color: transparent;
+}
+.mol-vis-add-modal-backdrop .lid-toolbar-btn.active,
+.mol-vis-add-modal-backdrop .lid-toolbar-btn.active:hover {
+    background: var(--am-accent-soft); color: var(--am-accent-light); border-color: transparent;
+}
+.mol-vis-add-modal-backdrop #mol-vis-modal-proj-count { font-size: 12px !important; color: var(--am-muted) !important; }
+
+/* Result rows */
+.mol-vis-add-modal-backdrop .mol-vis-add-list { gap: 8px; max-height: 340px; scrollbar-width: thin; }
+.mol-vis-add-modal-backdrop .mol-vis-add-row {
+    padding: 10px 12px;
+    background: var(--am-fill);
+    border: 1px solid var(--am-line);
+    border-radius: 12px;
+    transition: background .15s ease, border-color .15s ease;
+}
+.mol-vis-add-modal-backdrop .mol-vis-add-row:hover { background: var(--am-fill-hover); border-color: var(--hig-hairline-strong, #ffffff2e); }
+.mol-vis-add-modal-backdrop .mol-vis-add-row > div:first-child > div:first-child { font-size: 13px !important; font-weight: 600 !important; }
+.mol-vis-add-modal-backdrop .mol-vis-add-row > div:first-child > div:last-child { font-size: 12px !important; color: var(--am-muted) !important; }
+.mol-vis-add-modal-backdrop .mol-vis-add-badge {
+    padding: 1px 7px; border-radius: 6px;
+    flex-shrink: 0; white-space: nowrap;
+    font: 650 10px/1.5 var(--hig-font-sans, system-ui); letter-spacing: .02em;
+    background: var(--am-accent-soft); color: var(--am-accent-light);
+}
+.mol-vis-add-modal-backdrop .mol-vis-add-row .btn {
+    height: 28px; padding: 0 12px !important; font-size: 12px !important; font-weight: 600;
+    border-radius: 8px;
+}
+.mol-vis-add-modal-backdrop .mol-vis-add-row .btn-primary { background: var(--am-accent); border: 0; color: #fff; }
+.mol-vis-add-modal-backdrop .mol-vis-add-row .btn-primary:hover:not(:disabled) { background: var(--hig-accent-hover, #2997ff); }
+.mol-vis-add-modal-backdrop .mol-vis-add-row .btn-ghost { background: var(--am-fill); border: 0 !important; color: var(--am-text); }
+.mol-vis-add-modal-backdrop .mol-vis-add-row .btn-ghost:hover:not(:disabled) { background: var(--am-fill-hover); }
+.mol-vis-add-modal-backdrop .mol-vis-source-note { font-size: 13px; color: var(--am-muted); }
+.mol-vis-add-modal-backdrop .mol-vis-add-status-ok { color: #30d158; font-weight: 650; }
+.mol-vis-add-modal-backdrop .mol-vis-add-status-fail { color: #ff453a; font-weight: 650; }
+
+/* From PC / From PDB ID */
+.mol-vis-add-modal-backdrop .mol-vis-add-dropzone {
+    border: 1.5px dashed var(--hig-hairline-strong, #ffffff33);
+    background: var(--am-fill);
+    border-radius: 14px;
+    padding: 30px 18px;
+    color: var(--am-accent-light);
+}
+.mol-vis-add-modal-backdrop .mol-vis-add-dropzone.is-dragover,
+.mol-vis-add-modal-backdrop .mol-vis-add-dropzone:hover {
+    background: var(--am-accent-soft); border-color: var(--am-accent);
+}
+.mol-vis-add-modal-backdrop input[type="radio"] { accent-color: var(--am-accent); }
+.mol-vis-add-modal-backdrop #mol-vis-modal-pdb-id { font-size: 13px !important; }
+.mol-vis-add-modal-backdrop :is(#mol-vis-modal-pdb-add, #mol-vis-modal-pdb-replace) {
+    height: 34px; padding: 0 14px; font-size: 13px; font-weight: 600; border-radius: 9px;
+}
+.mol-vis-add-modal-backdrop #mol-vis-modal-pdb-add { background: var(--am-accent); border: 0; color: #fff; }
+.mol-vis-add-modal-backdrop #mol-vis-modal-pdb-add:hover:not(:disabled) { background: var(--hig-accent-hover, #2997ff); }
+.mol-vis-add-modal-backdrop #mol-vis-modal-pdb-replace { background: var(--am-fill); border: 1px solid var(--am-line); color: var(--am-text); }
+@media (max-width: 560px) {
+    .mol-vis-add-modal-backdrop .mol-vis-add-modal-body > [data-add-panel="project"] > div:first-child { grid-template-columns: 1fr !important; }
+}

@@ -3859,7 +3859,9 @@ def _handle_job_submission(project_id: int, payload: dict[str, Any], *,
             using_file_input = False  # Not using file input
 
         elif using_file_input:
-            if not has_file_input:
+            # A sequence-only model (Boltz-2, OpenFold3, ESMFold, Chai-1, ...) may be given a FASTA / plain-sequence
+            # project file: it is read here exactly like typed text. Structure files stay refused for it below.
+            if not has_file_input and not has_sequence_input:
                 return jsonify({'status': 'error', 'message': 'Selected model does not support file-based inputs yet.'}), 400
 
             input_file_row = None
@@ -3904,6 +3906,12 @@ def _handle_job_submission(project_id: int, payload: dict[str, Any], *,
                 sequence_value = _load_sequence_from_file(file_path)
             except ValueError as exc:
                 return jsonify({'status': 'error', 'message': str(exc)}), 400
+            if not has_file_input and (
+                _looks_like_pdb(sequence_value)
+                or file_path.lower().endswith(('.pdb', '.cif', '.mmcif', '.sdf', '.mol', '.mol2'))
+            ):
+                return jsonify({'status': 'error',
+                                'message': 'Selected model takes a sequence (FASTA), not a structure file.'}), 400
         else:
             # For molecular_docking and pipeline models, files/inputs are handled via custom_params, not main file_id
             pipeline_tasks = ['molecular_docking', 'fold_dock_pipeline', 'design_fold_dock_pipeline']

@@ -30,6 +30,9 @@
         episode_end: 'Episode', proposal: 'Proposal', digest: 'Digest', timeout: 'Timeout', skip: 'Postponed',
         error: 'Error',
     };
+    const TARGET_KIND_LABEL = {
+        paper: 'Paper', job: 'Job', file: 'File', hypothesis: 'Hypothesis', entity: 'Entity', edge: 'Link',
+    };
 
     function esc(value) {
         return String(value == null ? '' : value).replace(/[&<>"']/g, (c) => (
@@ -118,6 +121,7 @@
 <div class="aev-card aev-head">
   <h3 class="aev-title">Overview</h3>
   <p class="aev-status" data-part="status">Loading…</p>
+  <div data-part="focus"></div>
   <span class="aev-sr" role="status" data-part="announce"></span>
   <div class="aev-controls" data-part="controls"></div>
   <form class="aev-settings" data-part="settings" hidden></form>
@@ -128,6 +132,10 @@
     <div data-part="inbox"></div>
   </div>
   <div class="aev-card">
+    <h3 class="aev-h">Up next</h3>
+    <div data-part="targets"></div>
+  </div>
+  <div class="aev-card">
     <h3 class="aev-h">Activity</h3>
     <div data-part="feed"></div>
   </div>
@@ -135,7 +143,7 @@
     <h3 class="aev-h">Hottest nodes</h3>
     <div data-part="hot"></div>
   </div>
-  <div class="aev-card">
+  <div class="aev-card aev-wide">
     <h3 class="aev-h">Graph changes, last 30 days</h3>
     <div data-part="timeline"></div>
   </div>
@@ -265,12 +273,26 @@
         render() {
             const d = this.data;
             this.renderStatus(d);
+            this.renderFocus(d);
             this.renderControls(d);
             this.renderInbox(d);
+            this.renderTargets(d);
             this.renderFeed(d);
             this.renderHot(d);
             this.renderTimeline(d);
             this.renderDigest(d);
+        }
+
+        renderFocus(d) {
+            const focus = String((d.state && d.state.settings && d.state.settings.focus) || '').trim();
+            if (!focus) {
+                this.set('focus', '');
+                return;
+            }
+            const edit = d.can_manage
+                ? ' <button type="button" class="aev-link-btn" data-act="focus">Edit focus</button>'
+                : '';
+            this.set('focus', '<p class="aev-focus-bar"><span class="aev-kind">Focus</span> <span>' + esc(focus) + '</span>' + edit + '</p>');
         }
 
         renderStatus(d) {
@@ -351,7 +373,11 @@
                 const value = st[key] == null ? '' : st[key];
                 return '<label class="aev-field"><span>' + esc(label) + '</span><input name="' + key + '" type="' + type + '" value="' + esc(value) + '" ' + a + '></label>';
             }).join('');
-            form.innerHTML = fields +
+            form.innerHTML =
+                '<label class="aev-field aev-field--wide"><span>Research focus (guides what AutoEvolve prioritizes each episode)</span>' +
+                '<textarea name="focus" rows="2" maxlength="600" placeholder="e.g. EGFR T790M resistance mutations, compare recent docking jobs, or prioritize wet-lab validation assays">' +
+                esc(st.focus || '') + '</textarea></label>' +
+                fields +
                 '<label class="aev-field aev-field--wide"><span>Extra search terms for new papers (comma separated)</span><input name="watch_terms" type="text" value="' + esc((st.watch_terms || []).join(', ')) + '"></label>' +
                 '<div class="aev-row aev-field--wide"><button type="submit" class="aev-btn aev-btn--primary">Save settings</button>' +
                 '<span class="aev-note">Budgets are enforced by the server. Watching: ' + esc((d.watch_targets || []).join(', ') || 'nothing yet') + '</span></div>';
@@ -382,13 +408,34 @@
             }).join('') + '</ul></div>');
         }
 
+        renderTargets(d) {
+            const items = d.next_targets || [];
+            if (!items.length) {
+                this.set('targets', '<p class="aev-empty">No specific targets queued yet. The next episode will inspect project jobs, files, notes and the graph for open gaps.</p>');
+                return;
+            }
+            this.set('targets', '<div class="aev-scroll" data-label="Upcoming targets, scrollable"><ul class="aev-list">' + items.map((t) => {
+                const tags = [];
+                if (t.primary) tags.push('<span class="aev-tag aev-tag--next">Next</span>');
+                if (t.focus_match) tags.push('<span class="aev-tag aev-tag--focus">Focus match</span>');
+                if (t.covered) tags.push('<span class="aev-tag aev-tag--done">Checked</span>');
+                return '<li class="aev-target' + (t.covered ? ' aev-target--covered' : '') + '">' +
+                    '<div class="aev-item-top"><span class="aev-kind">' + esc(TARGET_KIND_LABEL[t.kind] || t.kind) + '</span>' +
+                    '<span class="aev-tags">' + tags.join('') + '</span></div>' +
+                    '<p class="aev-item-title">' + esc(t.title) + '</p>' +
+                    (t.detail ? '<p class="aev-when">' + esc(t.detail) + '</p>' : '') + '</li>';
+            }).join('') + '</ul></div>');
+        }
+
         renderFeed(d) {
             const events = d.events || [];
             if (!events.length) { this.set('feed', '<p class="aev-empty">No activity yet.</p>'); return; }
-            this.set('feed', '<div class="aev-scroll" data-label="Activity, scrollable"><ul class="aev-feed">' + events.map((e) =>
-                '<li class="aev-ev aev-ev--' + esc(e.kind) + '"><span class="aev-kind">' + esc(KIND_LABEL[e.kind] || e.kind) + '</span>' +
-                '<div><p class="aev-item-title">' + esc(e.title) + ' <span class="aev-when">' + esc(ago(e.at)) + '</span></p>' +
-                (e.body ? '<details data-key="' + esc(e.id) + '"><summary>Details</summary><p class="aev-pre">' + esc(e.body) + '</p></details>' : '') + '</div></li>').join('') + '</ul></div>');
+            this.set('feed', '<div class="aev-scroll" data-label="Activity, scrollable"><ul class="aev-feed">' + events.map((e) => {
+                const target = e.refs && e.refs.primary_target ? ' · ' + e.refs.primary_target : '';
+                return '<li class="aev-ev aev-ev--' + esc(e.kind) + '"><span class="aev-kind">' + esc(KIND_LABEL[e.kind] || e.kind) + '</span>' +
+                    '<div><p class="aev-item-title">' + esc(e.title) + ' <span class="aev-when">' + esc(ago(e.at) + target) + '</span></p>' +
+                    (e.body ? '<details data-key="' + esc(e.id) + '"><summary>Details</summary><p class="aev-pre">' + esc(e.body) + '</p></details>' : '') + '</div></li>';
+            }).join('') + '</ul></div>');
         }
 
         renderHot(d) {
@@ -462,13 +509,21 @@
             const btn = ev.target.closest('[data-act]');
             if (!btn || btn.getAttribute('aria-disabled') === 'true') return;
             const pid = this.projectId;
-            if (this.busy && btn.dataset.act !== 'settings') return;
+            if (this.busy && btn.dataset.act !== 'settings' && btn.dataset.act !== 'focus') return;
             switch (btn.dataset.act) {
                 case 'settings':
                     this.settingsOpen = !this.settingsOpen;
                     this.parts.settings.dataset.built = '';
                     this.renderSettings(this.data);
                     break;
+                case 'focus': {
+                    this.settingsOpen = true;
+                    this.parts.settings.dataset.built = '';
+                    this.renderSettings(this.data);
+                    const box = this.parts.settings.querySelector('textarea[name="focus"]');
+                    if (box) box.focus();
+                    break;
+                }
                 case 'pause':
                     this.act(() => api('POST', '/api/agent/evolve/pause', { project_id: pid, paused: btn.dataset.paused === '1' }));
                     break;

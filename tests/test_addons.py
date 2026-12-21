@@ -468,5 +468,98 @@ class AddonsAppTest(unittest.TestCase):
         self.assertIn(b"window", r.data)
 
 
+    # -- SegmentNT Studio -----------------------------------------------------
+    def _segmentnt_headers(self, uid=MGR):
+        inst = self.installed("segmentnt-studio")
+        return self.bearer(self.token_for(uid, inst["id"])["token"])
+
+    def test_segmentnt_status_is_offline_without_a_deployment(self):
+        h = self._segmentnt_headers()
+        with patch("phonos_app.helpers.segmentnt_addon.endpoint_url", return_value=""):
+            r = self.client.get(f"{V1}/segmentnt/status", headers=h)
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        self.assertEqual(r.get_json()["state"], "offline")
+
+    def test_segmentnt_start_rejects_bad_input_and_viewers(self):
+        inst = self.installed("segmentnt-studio")
+        h = self.bearer(self.token_for(MGR, inst["id"])["token"])
+        for body in ({}, {"sequence": "ACGNT"}, {"sequence": "ACGT", "threshold": 2},
+                     {"sequence": "ACGT", "min_length": "x"}):
+            r = self.client.post(f"{V1}/segmentnt/start", headers=h, json=body)
+            self.assertEqual(r.status_code, 400, (body, r.get_data(as_text=True)))
+        with patch("phonos_app.helpers.segmentnt_addon.endpoint_url", return_value=""):
+            r = self.client.post(f"{V1}/segmentnt/start", headers=h, json={"sequence": "ACGT"})
+        self.assertEqual(r.status_code, 503)  # valid input, nothing deployed
+        hv = self.bearer(self.token_for(VIEWER, inst["id"])["token"])  # viewers never get jobs:write
+        self.assertEqual(self.client.post(f"{V1}/segmentnt/start", headers=hv, json={"sequence": "ACGT"}).status_code, 403)
+
+    def test_segmentnt_run_is_saved_as_a_job_and_polled(self):
+        from phonos_app.helpers import segmentnt_addon as SGA
+
+        h = self._segmentnt_headers()
+        fake = {"model": "segment_nt", "length": 8, "padded_nt": 16, "features": ["exon"], "threshold": 0.5, "min_length": 1,
+                "segment_count": 1, "segments": [{"feature": "exon", "start": 3, "end": 5, "length": 3, "score": 0.9, "max_score": 0.95}],
+                "tracks": {"exon": [0, 0, 0.9, 0.9, 0.95, 0, 0, 0]}}
+
+        class Inline:  # run the worker on the calling thread so the test is deterministic
+            class Thread:
+                def __init__(self, target=None, **kw):
+                    self.target = target
+
+                def start(self):
+                    self.target()
+
+        sent = {}
+
+        def fake_call(url, body):
+            sent.update(body)
+            return dict(fake)
+
+        with patch.object(SGA, "endpoint_url", return_value="http://127.0.0.1:9" + SGA.API_PATH), \
+                patch.object(SGA, "call_container", side_effect=fake_call), \
+                patch.object(SGA, "_real_threading", return_value=Inline):
+            r = self.client.post(f"{V1}/segmentnt/start", headers=h,
+                                 json={"sequence": ">x\nacgtacgu", "threshold": "0.6", "min_length": 2, "job_name": "my run"})
+            self.assertEqual(r.status_code, 202, r.get_data(as_text=True))
+            job_id = r.get_json()["job_id"]
+        self.assertEqual((sent["sequence"], sent["threshold"], sent["min_length"]), ("ACGTACGT", 0.6, 2))
+        st = self.client.get(f"{V1}/segmentnt/run/{job_id}", headers=h).get_json()
+        self.assertEqual(st["status"], "completed", st)
+        self.assertEqual(st["result"]["segments"][0]["feature"], "exon")
+        with app.app_context():
+            row = get_db().execute("SELECT model, status, name, project_id FROM jobs WHERE job_id = %s", (job_id,)).fetchone()
+        self.assertEqual((row["model"], row["status"], row["name"], row["project_id"]), ("segmentnt", "completed", "my run", P1))
+        # Another project's run is not visible through this installation.
+        self.assertEqual(self.client.get(f"{V1}/segmentnt/run/job-beta", headers=h).status_code, 404)
+
+    def test_segmentnt_failed_run_reports_the_error(self):
+        from phonos_app.helpers import segmentnt_addon as SGA
+
+        h = self._segmentnt_headers()
+
+        class Inline:
+            class Thread:
+                def __init__(self, target=None, **kw):
+                    self.target = target
+
+                def start(self):
+                    self.target()
+
+        with patch.object(SGA, "endpoint_url", return_value="http://127.0.0.1:9" + SGA.API_PATH), \
+                patch.object(SGA, "call_container", side_effect=SGA.SegmentNTError("Sequence too long (max 12000 bases on this server).", 400)), \
+                patch.object(SGA, "_real_threading", return_value=Inline):
+            job_id = self.client.post(f"{V1}/segmentnt/start", headers=h, json={"sequence": "ACGT"}).get_json()["job_id"]
+        st = self.client.get(f"{V1}/segmentnt/run/{job_id}", headers=h).get_json()
+        self.assertEqual(st["status"], "failed")
+        self.assertIn("too long", st["error"])
+
+    def test_segmentnt_exports(self):
+        from phonos_app.helpers import segmentnt_addon as SGA
+
+        res = {"segments": [{"feature": "exon", "start": 3, "end": 5, "length": 3, "score": 0.9, "max_score": 0.95}]}
+        self.assertEqual(SGA.segments_bed(res, "my seq!"), "my_seq\t2\t5\texon\t900\t.\n")  # 1-based inclusive -> 0-based half-open
+        self.assertEqual(SGA.segments_csv(res).splitlines()[1], "exon,3,5,3,0.9,0.95")
+        self.assertEqual(SGA.clean_request({"sequence": ">r1\nac gt\n>r2\nTTTT"})["sequence"], "ACGT")  # first FASTA record
+
 if __name__ == "__main__":
     unittest.main()

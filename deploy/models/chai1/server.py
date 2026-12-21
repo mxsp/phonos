@@ -14,7 +14,7 @@ from pathlib import Path
 
 from phonos_server import DEVICE, create_app
 
-MAX_LEN = 1500
+MAX_LEN = 2000
 _SMILES = re.compile(r"^[A-Za-z0-9@+\-\[\]()=#$%/\\.:*~]{1,400}$")
 _NA_CHARS = {"dna": set("ACGTN"), "rna": set("ACGUN")}
 

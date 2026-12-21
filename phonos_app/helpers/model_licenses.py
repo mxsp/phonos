@@ -290,6 +290,21 @@ INFO: Dict[str, Dict[str, Any]] = {
         "offer this model's outputs to third parties from a shared Phonos server without a separate licence from InstaDeep "
         "(legal@instadeep.com). " + HF_NOTE,
         accept=True),
+    "segmentnt": _i(
+        "CC-BY-NC-SA-4.0", "CC-BY-NC-SA-4.0", "no",
+        {"code": _GH + "instadeepai/nucleotide-transformer",
+         "code_license": _GH + "instadeepai/nucleotide-transformer/blob/main/LICENSE.md",
+         "weights": _HF + "InstaDeepAI/segment_nt",
+         "weights_license": _HF + "InstaDeepAI/segment_nt",
+         "terms": _GH + "instadeepai/nucleotide-transformer/blob/main/MODEL-LICENSE.md",
+         "paper": _HF + "InstaDeepAI/segment_nt"},  # the model card carries the current reference; no DOI was confirmed
+        "de Almeida B.P. et al. (InstaDeep), SegmentNT; use the reference given on the model card.",
+        "Same terms as the Nucleotide Transformer it is built on: non-commercial and share-alike, attribution required. "
+        "InstaDeep's Open Model Licence states that providing outputs as a service is NOT a non-commercial purpose, so do "
+        "not offer this model's outputs to third parties from a shared Phonos server without a licence from InstaDeep "
+        "(legal@instadeep.com). The Hugging Face page of this checkpoint was not re-read when this entry was written: "
+        "confirm the licence there. " + HF_NOTE,
+        accept=True, verify=True),
     "genmol": _i(
         "Apache-2.0", "NVIDIA Open Model License", "conditional",
         {"code": _GH + "NVIDIA-Digital-Bio/genmol", "code_license": _GH + "NVIDIA-Digital-Bio/genmol/blob/main/LICENSE",

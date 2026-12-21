@@ -3536,6 +3536,8 @@ const Views = {
 
         return Animations.transitionPage(async () => {
             if (previousView === 'analytics') window.PhonosAnalytics.unmount();
+            if (previousView === 'workbenches' && window.PhonosWorkbenches) window.PhonosWorkbenches.unmount();
+            if (previousView === 'intelligence' && window.PhonosIntelligence) window.PhonosIntelligence.unmount();
             // Runs even when a newer switch has taken over: the viewer must be released.
             if (previousView === 'visualizer' && viewName !== 'visualizer' && typeof this.cleanupMolVisRuntime === 'function') {
                 this.cleanupMolVisRuntime();
@@ -3612,6 +3614,12 @@ const Views = {
                     break;
                 case 'analytics':
                     window.PhonosAnalytics.mount(this.contentArea);
+                    break;
+                case 'workbenches':
+                    if (window.PhonosWorkbenches) await window.PhonosWorkbenches.mount(this.contentArea, options || {});
+                    break;
+                case 'intelligence':
+                    if (window.PhonosIntelligence) await window.PhonosIntelligence.mount(this.contentArea, options || {});
                     break;
                 case 'visualizer':
                     await this.renderMolecularVisualizer();
@@ -3705,6 +3713,8 @@ const Views = {
             'search': 'Search',
             'preview': 'Model Preview',
             'analytics': 'Analytics',
+            'workbenches': 'Biological Workbenches',
+            'intelligence': 'Pandora Intelligence',
             'visualizer': '3D Visualizer',
             'bunches': 'Batch Jobs',
             'databases': 'Public Databases',

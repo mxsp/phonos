@@ -289,6 +289,8 @@ def approval_reason(auto: Autonomy, spec, args: dict, ctx) -> str:
     return {
         "phonos_cli": "The Phonos CLI acts with your account.",
         "registry_save": "This saves a sample or experiment to the shared project registry.",
+        "workbench_save": "This saves a biological workbench record to the shared project.",
+        "memory_save": "This saves a persistent scientific memory or claim to the shared project.",
         "notebook_edit": "This changes your notebook.",
         "notebook_run": "This runs code in your notebook's kernel.",
         "browser_click": "This acts on an outside website.",

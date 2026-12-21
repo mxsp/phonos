@@ -727,6 +727,13 @@
                 } catch(e) {global.Toast.error(e.message);return;}
             }
             global.Views.load('analytics');
+        },
+        fromWorkbench(name,rows,pid=null) {
+            try {
+                check(Array.isArray(rows) && rows.length, 'No rows to open in Analytics.');
+                add({name:String(name||'Workbench'),tables:{Data:rows},pid});
+                global.Views.load('analytics');
+            } catch(e) {global.Toast?.error(e.message);}
         }
     };
 })(globalThis);

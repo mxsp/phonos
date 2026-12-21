@@ -45,6 +45,8 @@ CLOSED_IN_PROJECT = {
 # In a personal chat: tools that would put content into a project.
 WRITES_INTO_PROJECT = {
     "registry_save",
+    "workbench_save",
+    "memory_save",
     "run_model", "run_models", "propose_job", "propose_custom_model_job", "prepare_job", "save_artifact_to_project",
     "database_import", "graph_import_project", "notebook_edit", "notebook_run",
 }
@@ -76,11 +78,14 @@ def is_personal_chat(ctx) -> bool:
 
 def hidden_tools(scope) -> set[str]:
     """Tools that are not offered in this chat."""
+    from .intelligence_tools import INTELLIGENCE_ALL_TOOLS, INTELLIGENCE_WRITE_TOOLS
+
     if scope is None:
-        return {"registry_search", "registry_get", "registry_stats", "registry_save"}
+        return {"registry_search", "registry_get", "registry_stats", "registry_save"} | INTELLIGENCE_ALL_TOOLS
     hidden = set(CLOSED_IN_PROJECT)
     if not getattr(scope, "writable", False):
         hidden.add("registry_save")
+        hidden.update(INTELLIGENCE_WRITE_TOOLS)
     return hidden
 
 

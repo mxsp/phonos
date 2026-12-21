@@ -305,10 +305,12 @@
 
                 <div class="form-group">
                     <label class="checkbox-label">
+                        {% set notice_lang = notice_language() %}
+                        <input type="hidden" name="tos_notice_id" value="{{ notice_id(notice_lang) }}">
                         <input type="checkbox" name="accept_tos" value="on" required>
-                        <span>I agree to the <a href="{{ url_for('terms_of_service') }}" target="_blank" rel="noopener">Terms of Service</a></span>
+                        <span>I agree to the <a href="{{ url_for('terms_of_service', lang=notice_lang) }}" target="_blank" rel="noopener">Terms of Service</a></span>
                     </label>
-                    <p class="form-hint">Read the <a href="{{ url_for('datenschutz') }}" target="_blank" rel="noopener">Privacy Notice</a> for information about account data and external services.</p>
+                    <p class="form-hint">Read the <a href="{{ url_for('datenschutz', lang=notice_lang) }}" target="_blank" rel="noopener">Privacy Notice</a> for information about account data and external services.</p>
                 </div>
 
                 <button type="submit" class="btn-primary" data-i18n="auth.signUpCta">Create Account</button>

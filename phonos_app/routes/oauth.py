@@ -21,6 +21,7 @@ from flask import session
 
 from ..app import app, get_redis_connection, logger
 from ..helpers.database import get_db
+from ..helpers.legal import valid_notice
 from ..helpers.emails import send_email
 from ..helpers.login_history import record_login
 from ..helpers.trusted_tester import initial_access_tier
@@ -76,6 +77,10 @@ def auth_google_token():
     if is_register and not accepted:
         return jsonify({"error": "You must accept the Terms of Service to register."}), 400
 
+    revision = body.get("tos_notice_id")
+    if is_register and not valid_notice(revision):
+        return jsonify({"error": "The terms have changed. Please reload and review them again."}), 400
+
     if not token:
         return jsonify({"error": "Missing credential"}), 400
 
@@ -84,7 +89,7 @@ def auth_google_token():
         return jsonify({"error": "Invalid Google token"}), 401
 
     info = serialize_userinfo(claims)
-    return _handle_google_user(info, is_register)
+    return _handle_google_user(info, is_register, revision)
 
 
 # ---------------------------------------------------------------------------
@@ -155,7 +160,7 @@ def auth_google_callback():
 # Shared user resolution (used by both popup and redirect flows)
 # ---------------------------------------------------------------------------
 
-def _handle_google_user(info: dict, is_register: bool):
+def _handle_google_user(info: dict, is_register: bool, revision=None):
     """Given verified Google user info, log the user in or create an account.
 
     Three scenarios:
@@ -232,9 +237,9 @@ def _handle_google_user(info: dict, is_register: bool):
         user_id = result.lastrowid
 
         db.execute(
-            "INSERT INTO user_credentials (user_id, email, password, email_verified, plan, tos_accepted, tos_accepted_at, tos_ip_address) "
-            "VALUES (%s, %s, %s, %s, %s, 1, CURRENT_TIMESTAMP, NULL)",
-            (user_id, email, hashed_password, 1, user_plan),
+            "INSERT INTO user_credentials (user_id, email, password, email_verified, plan, tos_accepted, tos_accepted_at, tos_ip_address, tos_notice_id) "
+            "VALUES (%s, %s, %s, %s, %s, 1, CURRENT_TIMESTAMP, NULL, %s)",
+            (user_id, email, hashed_password, 1, user_plan, revision),
         )
 
         db.execute(

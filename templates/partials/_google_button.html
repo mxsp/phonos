@@ -59,7 +59,8 @@
       body: JSON.stringify({
         credential: response.credential,
         is_register: registering,
-        accept_tos: registering && terms.checked
+        accept_tos: registering && terms.checked,
+        tos_notice_id: registering ? terms.form.elements.tos_notice_id.value : null
       })
     })
     .then(function(res) {

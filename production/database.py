@@ -1079,6 +1079,7 @@ def _apply_legacy_migrations(cursor):
             ("tos_accepted", "INTEGER NOT NULL DEFAULT 0"),
             ("tos_accepted_at", "TIMESTAMP"),
             ("tos_ip_address", "TEXT"),
+            ("tos_notice_id", "TEXT"),
         ),
     )
 
@@ -1422,6 +1423,7 @@ def _create_schema(cursor):
             tos_accepted INTEGER NOT NULL DEFAULT 0,
             tos_accepted_at TIMESTAMP,
             tos_ip_address TEXT,
+            tos_notice_id TEXT,
             FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
         )
     """)

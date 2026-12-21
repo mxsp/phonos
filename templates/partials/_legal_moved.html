@@ -58,6 +58,7 @@
         {{ preview_notice(lang) }}
 
         {% if moved_to == 'terms' %}
+        <p>{{ 'Lokale Hinweisfassung' if _de else 'Local notice revision' }} <code>{{ notice_id(lang) }}</code></p>
         <div class="ruo-box">
             {% if _de %}
             <strong>NUR FÜR FORSCHUNGSZWECKE (RUO) — KEINE MEDIZINISCHE ODER KLINISCHE BERATUNG.</strong><br>
@@ -89,13 +90,16 @@
         {% endif %}
         {% else %}
             <h2>{{ 'Betreiber dieser Installation' if _de else 'Who operates this installation?' }}</h2>
+            {% if operator_url %}
+            <p><a href="{{ operator_url }}" rel="noreferrer">{{ _name }} · {{ 'Dokument des Betreibers' if _de else 'Operator document' }}</a></p>
+            {% endif %}
             <p>{{ 'Fragen Sie die Organisation, die Ihnen den Zugang bereitgestellt hat, nach ihren Kontaktdaten, Nutzungsbedingungen, Datenschutzinformationen und Löschfristen. Die Softwarelizenz allein bestimmt nicht, wer Ihre Daten verarbeitet.' if _de else 'Ask the organization that provided access for its contact details, service terms, privacy notice and retention schedule. The software license alone does not determine who processes your data.' }}</p>
         {% endif %}
 
         {% if moved_to == 'privacy' %}
             {% if _de %}
             <h2>Konten, Sicherheit und Projekte</h2>
-            <p>Phonos verarbeitet Anmeldedaten, Berechtigungen und Projektinhalte. Bei der Formularregistrierung werden die Bestätigung der Nutzungsbedingungen und der Zeitpunkt gespeichert. Bei E-Mail-Verifizierung kann auch die IP-Adresse erfasst werden. Freiwillige Profilangaben können Alter, Hochschule und Anschrift umfassen. Sicherheitsprotokolle können IP-Adresse, Browserkennung und Kontoaktivitäten enthalten. Berechtigte Projektmitglieder können geteilte Inhalte sehen.</p>
+            <p>Phonos verarbeitet Anmeldedaten, Berechtigungen und Projektinhalte. Bei E-Mail-Verifizierung kann auch die IP-Adresse erfasst werden. Freiwillige Profilangaben können Alter, Hochschule und Anschrift umfassen. Sicherheitsprotokolle können IP-Adresse, Browserkennung und Kontoaktivitäten enthalten. Berechtigte Projektmitglieder können geteilte Inhalte sehen.</p>
             {% if hosted and not internal_preview %}<p>Für die Bereitstellung des vereinbarten Dienstes gilt Art. 6 Abs. 1 lit. b DSGVO, für den Schutz vor Missbrauch und unbefugtem Zugriff Art. 6 Abs. 1 lit. f DSGVO. Cloudflare verarbeitet beim Aufruf Verbindungsdaten. Angaben zu weiteren Empfängern, Drittlandübermittlungen, Garantien und den jeweiligen Speicherfristen finden Sie in der oben verlinkten Erklärung.</p>{% endif %}
             <h2>Externe Dienste</h2>
             <p>Bei aktivierter Google-Anmeldung kann bereits das Laden der Schaltfläche Ihren Browser mit Google verbinden. Bei der Anmeldung werden Kontokennung, E-Mail-Adresse und Profildaten angefragt. Siehe <a href="https://policies.google.com/privacy">Datenschutzerklärung von Google</a>.</p>
@@ -104,7 +108,7 @@
             <h2>Cookies und Browserspeicher</h2>
             {% else %}
             <h2>Accounts, security and projects</h2>
-            <p>Phonos processes sign-in details, permissions and workspace content. Form registration records acceptance of the terms and a timestamp. Email verification may also record an IP address. Optional profile details include age, university and address. Security logs can include IP addresses, browser identifiers and account activity. Authorized collaborators can view shared content.</p>
+            <p>Phonos processes sign-in details, permissions and workspace content. Email verification may also record an IP address. Optional profile details include age, university and address. Security logs can include IP addresses, browser identifiers and account activity. Authorized collaborators can view shared content.</p>
             {% if hosted and not internal_preview %}<p>Providing the agreed service relies on Article 6(1)(b) GDPR. Preventing abuse and unauthorized access relies on the legitimate interests in Article 6(1)(f). Cloudflare processes connection data when you visit. The full policy above describes further recipients, international transfers, safeguards and retention periods by category.</p>{% endif %}
             <h2>External services</h2>
             <p>If Google Sign-In is enabled, loading the sign-in button can connect your browser to Google. Signing in requests an account identifier, email and profile information. See the <a href="https://policies.google.com/privacy">Google Privacy Policy</a>.</p>
@@ -119,15 +123,17 @@
                 <li><code>phonos-language</code> – {{ 'Sprachauswahl für bis zu ein Jahr' if _de else 'language preference for up to one year' }}</li>
                 <li>{{ 'Der Sitzungsspeicher merkt sich Hinweise im Tab. Lokale Einstellungen wie Diagrammlayouts und Design können bis zum Löschen der Websitedaten erhalten bleiben.' if _de else 'Session storage remembers dismissed notices in the tab. Local preferences such as diagram layouts and themes can remain until you clear site data.' }}</li>
             </ul>
+            <p>{{ 'Bei der Registrierung über das Formular oder Google speichern wir bei Zustimmung den Zeitpunkt und, soweit übermittelt, die verlinkte lokale Hinweisfassung samt Sprache. Dies dokumentiert keine Einwilligung in optionale Datenverarbeitung. Fragen Sie den Betreiber nach Aufbewahrungsfristen für diese Nachweise.' if _de else 'For form and Google sign-ups, we record the time of acceptance and, when supplied, the linked local notice revision and language. This record does not establish consent to optional processing. Ask the operator how long these records are kept.' }}</p>
             <h2>{{ 'Ihre Rechte' if _de else 'Your rights' }}</h2>
             <p>{{ 'Wenden Sie sich an die verantwortliche Stelle für Auskunft, Berichtigung, Löschung, Einschränkung oder Datenübertragbarkeit. Sie können einer Verarbeitung aufgrund berechtigter Interessen aus Gründen Ihrer besonderen Situation widersprechen, Einwilligungen für die Zukunft widerrufen und sich bei einer Datenschutzaufsichtsbehörde beschweren. Die gesetzlichen Voraussetzungen gelten jeweils.' if _de else 'Contact the controller to request access, correction, deletion, restriction or portability where applicable. You may object to legitimate-interest processing on grounds specific to your situation, withdraw consent for future processing and complain to a data protection authority.' }}</p>
         {% elif moved_to == 'terms' %}
             <h2>{{ 'Zugang und Inhalte' if _de else 'Access and content' }}</h2>
             <p>{{ 'Schützen Sie Ihre Zugangsdaten. Verwenden Sie nur Inhalte, die Sie verarbeiten, teilen und an die ausgewählten Dienste übermitteln dürfen. Prüfen Sie generierte Inhalte vor der Nutzung. Beachten Sie die gesetzlichen Vorgaben sowie die Sicherheits- und Nutzungsbeschränkungen der Lizenz.' if _de else 'Protect your account credentials. Use only material you may process, share and transmit to the selected services. Review generated content before relying on it. Comply with applicable law and the safety and use restrictions in the license.' }}</p>
+            {% include 'partials/_usage_terms.html' %}
             <h2>{{ 'Software und Modelle' if _de else 'Software and models' }}</h2>
             <p>{{ 'Für die Kernsoftware gilt die' if _de else 'The core software is distributed under the' }} <a href="https://github.com/mxsp/phonos/blob/main/LICENSE">Phonos Non-Commercial Source License v1.0</a>.
             {{ 'Kommerzielle Nutzung erfordert eine gesonderte schriftliche Lizenz. Bei Weitergabe sind Änderungen kenntlich zu machen und der Urheberrechtsvermerk, der vollständige Lizenztext sowie THIRD_PARTY_LICENSES.md und DISCLAIMER.md beizufügen.' if _de else 'Commercial use requires a separate written license. Redistribution requires marking modifications and retaining the copyright notice, complete license, THIRD_PARTY_LICENSES.md and DISCLAIMER.md.' }}</p>
-            <p>{{ 'Für das eigenständige SDK gilt dessen MIT-Lizenz. Für Modellcode, Gewichte, Daten und APIs können jeweils eigene Bedingungen gelten.' if _de else 'The standalone SDK has its own MIT license. Separate terms may apply to model code, weights, data and APIs.' }} <a href="{{ url_for('licenses', lang=moved_lang) }}">{{ 'Lizenzen und Quellen' if _de else 'Licenses and sources' }}</a></p>
+            <p>{{ 'Für das eigenständige SDK und die CLI unter packages/cli gelten die jeweiligen MIT-Lizenzen. Für Modellcode, Gewichte, Daten und APIs können jeweils eigene Bedingungen gelten.' if _de else 'The standalone SDK and the CLI in packages/cli have their own MIT licenses. Separate terms may apply to model code, weights, data and APIs.' }} <a href="{{ url_for('licenses', lang=moved_lang) }}">{{ 'Lizenzen und Quellen' if _de else 'Licenses and sources' }}</a></p>
             {% include 'partials/_provider_notice.html' %}
             <p>{{ 'Zwingende gesetzliche Rechte und Haftung bleiben unberührt.' if _de else 'Mandatory statutory rights and liability remain unaffected.' }}</p>
         {% endif %}

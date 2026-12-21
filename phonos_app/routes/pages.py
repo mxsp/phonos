@@ -20,6 +20,7 @@ from ..app import app, get_redis_connection, logger
 from ..helpers import admin_required, get_db, login_required, parse_sqlite_timestamp
 from ..helpers.storage import format_storage_bytes, get_user_storage_state
 from ..helpers.emails import send_email
+from ..helpers.legal import deployment_scope, notice_id, operator_notice_url, valid_notice
 from ..helpers.login_history import is_known_device, record_login
 from ..helpers.trusted_tester import gate_enabled, initial_access_tier
 from ..helpers.collaboration import get_pending_invitations
@@ -65,6 +66,11 @@ def _detect_lang() -> str:
     if accept.startswith('de'):
         return 'de'
     return DEFAULT_LANG
+
+
+@app.context_processor
+def _notice_context():
+    return dict(deployment_scope=deployment_scope, notice_id=notice_id, notice_language=_detect_lang)
 
 
 def _render_legal(default_template: str, lang_overrides: dict, **context):
@@ -850,6 +856,7 @@ def terms_of_service():
     """Terms of Service. The English version is canonical; a German
     translation is served when the user's language preference is German."""
     return _render_legal(
+        operator_url=operator_notice_url('terms'),
         default_template='terms_of_service.html',
         lang_overrides={'de': 'terms_of_service_de.html'},
         current_date=datetime.now().strftime('%B %Y'),
@@ -886,6 +893,7 @@ def datenschutz():
     """Render the data protection (Datenschutz/Privacy Policy) page in
     the user's language. The German version is canonical."""
     return _render_legal(
+        operator_url=operator_notice_url('privacy'),
         default_template='datenschutz.html',
         lang_overrides={'en': 'datenschutz_en.html'},
         current_date=datetime.now().strftime('%B %Y'),
@@ -897,6 +905,7 @@ def impressum():
     """Render the imprint (Impressum) page in the user's language. The
     German version is canonical as required by German law."""
     return _render_legal(
+        operator_url=operator_notice_url('impressum'),
         default_template='impressum.html',
         lang_overrides={'en': 'impressum_en.html'},
     )
@@ -939,6 +948,11 @@ def register():
     if not accept_tos:
         return render_template('register.html', trusted_tester_mode=tt_mode, email_required=email_required, error='You must accept the Terms of Service to register.')
 
+    revision = request.form.get('tos_notice_id')
+    if not valid_notice(revision):
+        return render_template('register.html', trusted_tester_mode=tt_mode, email_required=email_required,
+                               error='The terms have changed. Please review them again.'), 400
+
     # Check if user already exists
     db = get_db()
     if db.execute('SELECT id FROM users WHERE username = %s', (username,)).fetchone():
@@ -968,6 +982,7 @@ def register():
                 legal_name=legal_name or username,
                 actor=username,
                 terms_accepted=accept_tos,
+                tos_notice_id=revision,
             )
             if cnt == 0:
                 ensure_default_lab_team(db, acct['id'], os.environ.get('PHONOS_LAB_NAME', 'Phonos Lab'))
@@ -1003,6 +1018,8 @@ def register():
         'age': int(age) if age and age.isdigit() else None,
         'address': address,
         'password': hashed_password.decode('utf-8'),
+        'tos_notice_id': revision,
+        'tos_accepted_at': datetime.now(timezone.utc).replace(tzinfo=None).isoformat(' '),
         'tos_ip_address': request.remote_addr or 'unknown'
     }
 
@@ -1071,8 +1088,9 @@ def verify_email(token):
 
         hashed_password_bytes = user_data['password'].encode('utf-8')
         tos_ip = user_data.get('tos_ip_address', 'unknown')
-        db.execute('INSERT INTO user_credentials (user_id, email, password, email_verified, plan, tos_accepted, tos_accepted_at, tos_ip_address) VALUES (%s, %s, %s, %s, %s, %s, CURRENT_TIMESTAMP, %s)',
-                   (user_id, user_data['email'], hashed_password_bytes, 1, user_plan, 1, tos_ip))
+        db.execute('INSERT INTO user_credentials (user_id, email, password, email_verified, plan, tos_accepted, tos_accepted_at, tos_ip_address, tos_notice_id) VALUES (%s, %s, %s, %s, %s, %s, COALESCE(%s, CURRENT_TIMESTAMP), %s, %s)',
+                   (user_id, user_data['email'], hashed_password_bytes, 1, user_plan, 1,
+                    user_data.get('tos_accepted_at'), tos_ip, user_data.get('tos_notice_id')))
 
         db.execute('UPDATE users SET user_credential_id = (SELECT id FROM user_credentials WHERE user_id = %s) WHERE id = %s', (user_id, user_id))
         db.commit()

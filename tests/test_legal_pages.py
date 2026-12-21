@@ -3,6 +3,7 @@ import pytest
 
 from production.main import app
 from phonos_app.routes import pages
+from phonos_app.helpers.legal import NOTICE_REVISION
 
 
 @pytest.mark.parametrize("host", ["preview.fyreflysystems.de", "app.fyreflysystems.de", "independent.example"])
@@ -105,7 +106,10 @@ def test_google_account_creation_requires_registration(monkeypatch):
         assert client.post("/auth/google/token", json=body).status_code == 400
         assert not db.commit.called
         body["is_register"] = True
+        body["tos_notice_id"] = f"{NOTICE_REVISION}/independent/en"
         assert client.post("/auth/google/token", json=body).status_code == 200
+        insert = next(call for call in db.execute.call_args_list if "INSERT INTO user_credentials" in call.args[0])
+        assert insert.args[1][-1] == body["tos_notice_id"]
         statements = [call.args[0] for call in db.execute.call_args_list]
         assert any("INSERT INTO user_credentials" in sql and "1, CURRENT_TIMESTAMP, NULL" in sql
                    for sql in statements)
@@ -148,3 +152,55 @@ def test_internal_preview_scope(host, internal, lang):
             if path in ("/terms-of-service", "/licenses"):
                 assert ("selbst betriebenen NIM-Endpunkten" if lang == "de"
                         else "independently operated NIM endpoints") in body
+
+
+@pytest.mark.parametrize("path,key", [
+    ("/terms-of-service", "PHONOS_TERMS_URL"),
+    ("/datenschutz", "PHONOS_PRIVACY_URL"),
+    ("/impressum", "PHONOS_IMPRINT_URL"),
+])
+def test_operator_documents_only_on_independent_hosts(monkeypatch, path, key):
+    link = "https://operator.example/legal/v1"
+    monkeypatch.setenv(key, link)
+    with app.test_client() as client:
+        for host in ("independent.example", "preview.fyreflysystems.de", "app.fyreflysystems.de"):
+            html = client.get(path, base_url="https://" + host).get_data(as_text=True)
+            assert (link in html) == (host == "independent.example")
+        for invalid in ("javascript:alert(1)", "https://secret@operator.example/", "//operator.example"):
+            monkeypatch.setenv(key, invalid)
+            assert invalid not in client.get(path).get_data(as_text=True)
+
+
+def test_signup_links_versioned_notice_and_rejects_stale_submissions(monkeypatch):
+    from phonos_app.routes import oauth
+    monkeypatch.setattr(oauth, "google_enabled", lambda: True)
+    with app.test_client() as client:
+        revision = f"{NOTICE_REVISION}/independent/de"
+        assert revision in client.get("/terms-of-service?lang=de").get_data(as_text=True)
+        page = client.get("/register?lang=de").get_data(as_text=True)
+        assert f'name="tos_notice_id" value="{revision}"' in page
+        assert '/terms-of-service?lang=de' in page
+        body = dict(username="example", email="test@example.org", legal_name="Example",
+                    password="test-value", confirm_password="test-value", accept_tos="on",
+                    tos_notice_id="old/independent/de")
+        assert client.post("/register", data=body).status_code == 400
+        assert client.post("/auth/google/token", json={
+            "credential": "test", "is_register": True, "accept_tos": True,
+            "tos_notice_id": f"{NOTICE_REVISION}/internal/de",
+        }).status_code == 400
+
+
+def test_vendored_license_texts_are_readable():
+    with app.test_client() as client:
+        for filename, marker in [
+            ("vendor/Chart.js-LICENSE.txt", b"Chart.js Contributors"),
+            ("vendor/kurkle-color-LICENSE.txt", b"Jukka Kurkela"),
+            ("fonts/IBMPlex-OFL.txt", b"OPEN FONT LICENSE"),
+            ("fonts/Inter-OFL.txt", b"OPEN FONT LICENSE"),
+        ]:
+            for lang in ("de", "en"):
+                assert filename in client.get("/licenses?lang=" + lang).get_data(as_text=True)
+            response = client.get("/static/" + filename)
+            assert response.status_code == 200 and marker in response.data
+            if filename.startswith("vendor/"):
+                assert b"Permission is hereby granted" in response.data

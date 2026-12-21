@@ -39,6 +39,7 @@ from flask import Flask, session
 from production.main import app, resolve_debug_mode
 from phonos_app.app import _register_analysis_fallback_routes
 from phonos_app.helpers.database import get_db
+from phonos_app.helpers.legal import NOTICE_REVISION
 from phonos_app.helpers.paths import get_safe_project_path, is_path_within, is_path_within_any
 from phonos_app.helpers.security import validate_csrf_token
 from production.plan_service import get_plan_definition
@@ -194,6 +195,7 @@ class MainAppTestCase(unittest.TestCase):
             legal_name='Test User',
             password='Phonos-Test-pw-7!',
             confirm_password='Phonos-Test-pw-7!',
+            tos_notice_id=f'{NOTICE_REVISION}/independent/en',
             accept_tos='on'
         ), follow_redirects=True)
         self.assertEqual(response.status_code, 200)
@@ -213,6 +215,8 @@ class MainAppTestCase(unittest.TestCase):
             user_credential = db.execute('SELECT * FROM user_credentials WHERE email = ?', ('test@example.com',)).fetchone()
             self.assertIsNotNone(user_credential)
             self.assertEqual(user_credential['email_verified'], 1)
+            self.assertEqual(user_credential['tos_notice_id'], f'{NOTICE_REVISION}/independent/en')
+            self.assertTrue(user_credential['tos_accepted_at'])
             user = db.execute('SELECT * FROM users WHERE id = ?', (user_credential['user_id'],)).fetchone()
             self.assertEqual(user['legal_name'], 'Test User')
 
@@ -1479,7 +1483,8 @@ class CollaborationTestCase(MainAppTestCase):
             ))
         self.assertIn(res.status_code, (302, 303), res.data[:500])
         with app.app_context():
-            row = get_db().execute('SELECT id FROM users WHERE username = ?', ('nomail_user',)).fetchone()
+            row = get_db().execute('SELECT c.tos_notice_id FROM users u JOIN user_credentials c ON u.id = c.user_id WHERE u.username = ?', ('nomail_user',)).fetchone()
+            self.assertIsNone(row['tos_notice_id'])  # legacy client supplied no revision
         self.assertIsNotNone(row)
 
     @patch('phonos_app.routes.api.send_email')

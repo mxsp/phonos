@@ -13562,15 +13562,15 @@ console.log(data);`
                                 <div class="text-sm font-medium" style="margin-bottom: 6px;" data-i18n="settings.yourData">Your Data &amp; Rights</div>
                                 <div class="text-xs text-muted" style="line-height: 1.65;">
                                     <strong><span data-i18n="common.stored">Stored:</span></strong> <span data-i18n="settings.dataStored">Profile, Projects, Jobs, Files, Encrypted API Keys</span><br>
-                                    <strong><span data-i18n="common.processing">Processing:</span></strong> <span data-i18n="settings.dataProcessing">Self-hosted local database &amp; storage (zero telemetry) · External AI/NIM endpoints only when configured by user/admin</span><br>
+                                    <strong><span data-i18n="common.processing">Processing:</span></strong> <span data-i18n="settings.dataProcessing">Check the privacy notice for the services and recipients used here.</span><br>
                                     <strong data-i18n="settings.retention">Retention:</strong> <span data-i18n="settings.dataRetention">Managed locally by your instance administrator</span><br>
-                                    <strong><span data-i18n="common.rights">Rights:</span></strong> <span data-i18n="settings.dataRights">Full local data export &amp; self-service account deletion available below</span>
+                                    <strong><span data-i18n="common.rights">Rights:</span></strong> <span data-i18n="settings.dataRights">Contact the operator to exercise applicable data protection rights.</span>
                                 </div>
                             </div>
 
                             <div class="settings-inset-box settings-inset-box--info">
                                 <div class="text-xs" style="color: var(--hig-label-secondary, #AEAEB2); line-height: 1.65;">
-                                    <strong style="color: #F5F5F7;" data-i18n="settings.controller">Data Governance:</strong> Self-hosted instance (operated locally by your organization / administrator).<br>
+                                    <strong style="color: #F5F5F7;" data-i18n="settings.controller">Data Governance:</strong> <a href="/impressum" data-i18n="settings.viewImprint">Instance Notice</a><br>
                                     <strong style="color: #F5F5F7;">Research Notice:</strong> For Research Use Only (RUO) — computational predictions are not validated for clinical or medical use.
                                     <div class="settings-inline-links">
                                         <a href="/datenschutz" data-i18n="settings.viewPrivacyPolicy">Privacy &amp; Data Governance</a>

@@ -81,7 +81,10 @@ jobs:
       - name: Archive release bundle
         run: |
           mkdir -p release-assets
-          tar -czf release-assets/phonos-linux-x64.tar.gz -C packaging/dist phonos start-playground.sh start-production.sh
+          tar -czf release-assets/phonos-linux-x64.tar.gz \
+            LICENSE NOTICE DISCLAIMER.md THIRD_PARTY_LICENSES.md \
+            static/vendor/*-LICENSE.txt static/fonts/*-OFL.txt \
+            -C packaging/dist phonos start-playground.sh start-production.sh
       - uses: actions/upload-artifact@v4
         with:
           name: linux-assets

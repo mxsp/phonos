@@ -8,7 +8,9 @@ This product includes third-party software and fonts. Their copyright notices an
 terms are listed in THIRD_PARTY_LICENSES.md and travel with the files where required:
 
   static/vendor/chart.min.js        Chart.js 4.4.0, MIT, (c) 2023 Chart.js Contributors
-                                    (license header kept inside the file)
+                                    (static/vendor/Chart.js-LICENSE.txt)
+  bundled @kurkle/color 0.3.2       MIT, (c) 2018-2021 Jukka Kurkela
+                                    (static/vendor/kurkle-color-LICENSE.txt)
   static/fonts/ibm-plex-mono-*      IBM Plex Mono, SIL OFL 1.1, (c) 2017 IBM Corp.
                                     (static/fonts/IBMPlex-OFL.txt)
   static/fonts/inter-*.ttf          Inter, SIL OFL 1.1, (c) 2016 The Inter Project Authors

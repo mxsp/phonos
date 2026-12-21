@@ -1984,7 +1984,8 @@ PACKS = {
     "literature": "Scientific papers: paper_search (arXiv, Europe PMC, bioRxiv/medRxiv, OpenAlex), paper_details, "
                   "citation_graph, and the project's paper library (library_add with full text, library_search for "
                   "citable passages, library_read, library_list, library_cite for BibTeX).",
-    "journal": "The project's research journal and evidence log for long work: journal_add / journal_update "
+    "journal": "Project samples, experiments and saved worksheets (registry_search, registry_get, registry_stats, registry_save). "
+               "The project's research journal and evidence log for long work: journal_add / journal_update "
                "(hypotheses, questions, decisions, results, to-dos with status), journal_list, evidence_add / "
                "evidence_list (claims with sources and confidence), research_report (report with references and "
                "BibTeX).",
@@ -2036,7 +2037,7 @@ PACK_HINTS = {
                 r"web|search online|internet|google|look up|website|url|http",
     "literature": r"paper|arxiv|preprint|biorxiv|medrxiv|literature|publication|citation|\bcit(e|ing)\b|"
                   r"references?\b|bibliograph|bibtex|review article|state of the art|prior work|library",
-    "journal": r"hypothes|journal|evidence|decision|decide|\breport\b|write.?up|summar(y|ize) (the|our) "
+    "journal": r"registry|sample|experiment|worksheet|saved analys|proben|versuch|arbeitsblatt|hypothes|journal|evidence|decision|decide|\breport\b|write.?up|summar(y|ize) (the|our) "
                r"(work|progress|findings)|progress|so far|where (were|are) we|next steps?|to-?do|research plan|"
                r"long.?term|over the (next|coming)|campaign|pareto|playbook|blackboard|ledger|milestone|dead.?end|red.?team|team lead",
     "bio": r"sequence|align|blast|mutat|residue|structure|rmsd|contact|pocket|ligand|smiles|molecule|compound|"
@@ -2081,6 +2082,9 @@ def packs_for_turn(prompt: str, context: dict | None = None) -> set[str]:
         if re.search(pattern, text):
             found.add(pack)
     route = str(((context or {}).get("route") or (context or {}).get("view") or "")).lower()
+    if any(isinstance(item, dict) and item.get("type") == "registry"
+           for item in ((context or {}).get("selection") or [])):
+        found.add("journal")
     if "viewer" in route or (context or {}).get("viewer"):
         found.update({"3d", "bio"})
     entity = ((context or {}).get("entity") or {}).get("type") if isinstance((context or {}).get("entity"), dict) else ""
@@ -2266,6 +2270,7 @@ from .live_view import LIVE_VIEW_SPECS  # noqa: E402
 from .literature_tools import LITERATURE_SPECS  # noqa: E402
 from .db_tools import DB_SPECS  # noqa: E402
 from .biodb_tools import BIODB_SPECS  # noqa: E402
+from .registry_tools import REGISTRY_SPECS  # noqa: E402
 from .journal_tools import JOURNAL_SPECS  # noqa: E402
 from .model_runs import MODEL_RUN_SPECS  # noqa: E402
 from .crispr_tools import CRISPR_SPECS  # noqa: E402
@@ -2297,6 +2302,7 @@ TOOL_SPECS.extend(LITERATURE_SPECS)
 TOOL_SPECS.extend(DB_SPECS)
 TOOL_SPECS.extend(BIODB_SPECS)
 TOOL_SPECS.extend(JOURNAL_SPECS)
+TOOL_SPECS.extend(REGISTRY_SPECS)
 TOOL_SPECS.extend(MODEL_RUN_SPECS)
 TOOL_SPECS.extend(CRISPR_SPECS)
 TOOL_SPECS.extend(UI_PILOT_SPECS)

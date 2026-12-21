@@ -1059,6 +1059,23 @@ def _ensure_user_model_tables(cursor):
 def _apply_legacy_migrations(cursor):
     """Patch legacy schemas created by earlier bootstrap scripts."""
 
+    # Shared by SQLite and PostgreSQL. Revisions are immutable. Keep large
+    # worksheet payloads separate from the metadata read by the project list.
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS research_records (
+            id TEXT PRIMARY KEY,
+            project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+            record_id TEXT NOT NULL,
+            revision INTEGER NOT NULL,
+            kind TEXT NOT NULL,
+            author_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            details BYTEA NOT NULL,
+            worksheet BYTEA,
+            UNIQUE(project_id, record_id, revision)
+        )
+    """)
+
     _maybe_rename_column(cursor, "user_credentials", "password_hash", "password")
     _maybe_rename_column(cursor, "user_credentials", "is_verified", "email_verified")
 

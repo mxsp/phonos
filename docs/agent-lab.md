@@ -973,3 +973,16 @@ Discovery Copilot is now branded **Phonos Pandora** across `/agent` and the side
 
 ### Tests
 `tests/test_agent_discovery_gate.py`, `tests/test_agent_hindsight.py`, `tests/test_agent_lessons.py`, `tests/test_agent_subagent_compose.py`, `tests/test_agent_harness_hardening.py`, `tests/test_harness_propose.py`, `tests/test_pandora_upgrades.py`, `tests/test_agent_helios.py`, `tests/test_agent_scientific_teams.py`, `tests/test_agent_model_utilization.py`, `tests/test_llm_access.py`, `tests/test_welcome_profile.py`.
+
+### Project research registry
+
+The journal tool pack includes four registry tools in a project chat. The project is taken from the chat scope. The browser provides the selected record ID, type and revision. The server verifies project membership and handles all reads and writes through the same registry service as the dashboard.
+
+| Tool | Purpose |
+| --- | --- |
+| `registry_search` | Search saved records by text or type, 25 matches per page. |
+| `registry_get` | Inspect a specific revision and current connections. An explicit preview returns up to ten rows and twelve columns of raw worksheet text. |
+| `registry_stats` | Summarize numeric literals across one saved column. Report excluded blanks, formulas and other text. |
+| `registry_save` | Create or revise a sample or experiment in a writable project. Edits require the current revision. The harness applies the configured approval policy. |
+
+The registry holds shared records. Use the research journal for hypotheses, decisions and interpretation. Reference the registry ID and revision when recording a conclusion. Save worksheet snapshots through [Analytics](analytics.md#save-an-analysis).

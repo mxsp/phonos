@@ -5911,6 +5911,13 @@ const Views = {
                         </svg>
                         Dashboard
                     </div>
+                    <div class="tab-v2" data-tab="research">
+                        <svg class="tab-v2-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                            <rect x="4" y="3" width="16" height="18" rx="3"/>
+                            <path d="M8 3v18m3-13h6m-6 4h6m-6 4h4"/>
+                        </svg>
+                        Research
+                    </div>
                     <div class="tab-v2" data-tab="files">
                         <svg class="tab-v2-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                             <path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/>
@@ -6000,6 +6007,7 @@ const Views = {
                     </div>
 
                     <!-- Files Tab -->
+                    <div class="tab-pane" data-pane="research" id="project-research" style="display:none"></div>
                     <div class="tab-pane" data-pane="files" style="display: none;">
                         ${files.length === 0 ? `
                             <div class="card">
@@ -6799,6 +6807,10 @@ const Views = {
                 const quickFab = document.getElementById('quick-action-fab');
                 if (quickFab) {
                     quickFab.style.display = (tabName === 'chat' || tabName === 'copilot') ? 'none' : '';
+                }
+
+                if (tabName === 'research') {
+                    window.PhonosResearch.mount(document.getElementById('project-research'), projectId);
                 }
 
                 // Initialize IoT devices if switching to iot-devices tab
@@ -51030,7 +51042,7 @@ const App = {
                     case 'download': this.downloadFile(fileId); break;
                     case 'duplicate': this.copyFile(projectId, fileId, filename); break;
                     case 'rename': this.renameFile(projectId, fileId, filename); break;
-                    case 'analytics': window.PhonosAnalytics.fromProject(fileId, filename); break;
+                    case 'analytics': window.PhonosAnalytics.fromProject(fileId, filename, projectId); break;
                     case 'view3d': this.openProjectViewer(projectId, fileId, filename); break;
                     case 'quickpreview': this.quickFilePreview(fileId, filename); break;
                     case 'delete': this.deleteProjectFile(projectId, fileId); break;

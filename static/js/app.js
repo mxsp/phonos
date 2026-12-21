@@ -4082,6 +4082,9 @@ const Views = {
         this.renderActivityFeed(jobsData || []);
         this.renderRecentResults(jobsData || []);
         App.applyDashWidgets();
+        if (window.PhonosDynamicUI && typeof window.PhonosDynamicUI.enhanceDashboard === 'function') {
+            window.PhonosDynamicUI.enhanceDashboard();
+        }
         App.startDashCopilotStream();
     } catch (error) {
         console.error('Dashboard render error:', error);
@@ -28951,11 +28954,13 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
                 b.addEventListener('click', async () => {
                     const item = filtered[parseInt(b.dataset.projAdd, 10)];
                     if (!item) return;
+                    const wasEmpty = !(this._molVisViewer && this._molVisViewer._hasLoadedStructure);
                     b.disabled = true;
                     b.textContent = 'Adding…';
                     const ok = await this.appendMolVisFromProjectSource(item, { replace: false });
                     b.disabled = false;
                     b.textContent = ok ? '✓ Added' : '+ Add';
+                    if (ok && wasEmpty) closeModal();
                 });
             });
             listEl.querySelectorAll('[data-proj-replace]').forEach((b) => {
@@ -42376,6 +42381,17 @@ const App = {
             menu.querySelectorAll('input[type="checkbox"]').forEach((b) => { b.checked = true; });
         });
         menu.appendChild(reset);
+        const resetLayout = document.createElement('button');
+        resetLayout.type = 'button';
+        resetLayout.className = 'dash-widget-menu-reset';
+        resetLayout.textContent = 'Reset layout';
+        resetLayout.addEventListener('click', () => {
+            App.closeDashWidgetMenu();
+            if (window.PhonosDynamicUI && typeof window.PhonosDynamicUI.resetDashboardLayout === 'function') {
+                window.PhonosDynamicUI.resetDashboardLayout();
+            }
+        });
+        menu.appendChild(resetLayout);
         document.body.appendChild(menu);
         const r = btn.getBoundingClientRect();
         menu.style.top = Math.round(r.bottom + 6) + 'px';
@@ -44610,7 +44626,7 @@ const App = {
         }
     },
 
-    async uploadFiles() {
+    async uploadFiles(initialFiles = null, preselectedProjectId = null) {
         // Load projects first
         const response = await API.get('/api/projects');
         // Ensure projects is always an array - handle API errors gracefully
@@ -44619,8 +44635,14 @@ const App = {
             console.error('API /api/projects returned non-array:', response);
         }
 
+        const activePathProject = (typeof Views !== 'undefined' && Views._fileManagerState && Array.isArray(Views._fileManagerState.currentPath) &&
+            Views._fileManagerState.currentPath[0] && Views._fileManagerState.currentPath[0] !== '__archive__')
+            ? String(Views._fileManagerState.currentPath[0])
+            : '';
+        const selectedProj = preselectedProjectId != null ? String(preselectedProjectId) : activePathProject;
+
         // Accumulated files from both browse and drag-and-drop
-        let pendingFiles = [];
+        let pendingFiles = Array.isArray(initialFiles) ? initialFiles.slice(0, App.MAX_UPLOAD_FILES || 20) : [];
 
         Modal.open({
             title: 'Upload Files',
@@ -44630,7 +44652,7 @@ const App = {
                         <label class="form-label">Project</label>
                         <select class="form-select" id="upload-project" required>
                             <option value="">Select a project</option>
-                            ${projects.map(p => `<option value="${p.id}">${escapeHtml(p.name)}</option>`).join('')}
+                            ${projects.map(p => `<option value="${p.id}"${String(p.id) === selectedProj ? ' selected' : ''}>${escapeHtml(p.name)}</option>`).join('')}
                         </select>
                     </div>
                     <div class="form-group">
@@ -44793,6 +44815,7 @@ const App = {
                         selectedFilesDiv.appendChild(row);
                     });
                 }
+                if (pendingFiles.length > 0) renderFileList();
             }
         }, 100);
     },

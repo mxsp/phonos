@@ -493,6 +493,36 @@ scheduler.add_job(
     replace_existing=True
 )
 
+# Pandora AutoEvolve (roadmap 62): graph sweep of jobs/files changed outside chats, and the per-project
+# background episodes, watchers and digests. A database lease keeps one worker per project.
+def periodic_autoevolve():
+    if app.config.get("TESTING"):
+        return
+    if os.environ.get("PHONOS_AUTOEVOLVE", "1").strip().lower() in ("0", "off", "false", "no"):
+        return  # global kill switch
+    try:
+        # Pandora counts as on when the environment says so, or (variable unset) when an administrator switched it on
+        # in the settings. ENABLE_COPILOT_ENV is None in the second case, so it cannot be tested on its own.
+        from .agent.settings import copilot_enabled
+
+        with app.app_context():  # the setting is read from the database, which needs the app context
+            if not copilot_enabled():
+                return
+        from .agent.evolve import tick
+        tick(app)
+    except Exception as exc:  # noqa: BLE001
+        logger.error("AutoEvolve tick failed: %s", exc)
+
+
+scheduler.add_job(
+    func=periodic_autoevolve,
+    trigger=IntervalTrigger(seconds=60),
+    id='pandora_autoevolve_job',
+    name='Pandora AutoEvolve',
+    next_run_time=_dt_cloud.datetime.now() + _dt_cloud.timedelta(seconds=45),
+    replace_existing=True
+)
+
 # FyreFly Cloud GPU pool (relay on kali2): rent / set up / deploy / delete idle spot VMs
 def periodic_cloud_pool():
     if app.config.get("TESTING"):  # a background tick must never rent, deploy or cancel during tests

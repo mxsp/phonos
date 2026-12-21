@@ -491,6 +491,15 @@ def run_stream(
     system_turn = bool(extras.get("campaign_wake"))
     settings = agent_settings.read_settings(db)
     prefs = store.get_prefs(db, chat["id"])
+    # An AutoEvolve episode runs unattended under the Observe rules (see evolve.py): the strictest approval level, no
+    # Helios or judge, a read-only project scope, only the allowlisted tools and no write switches in their arguments.
+    # The stored level of the project decides, not a chat preference.
+    from . import evolve as _evolve
+
+    observe = _evolve.observe_mode(db, chat["id"])
+    if observe:
+        prefs = _evolve.lock_prefs(prefs)
+        extras["observe"] = True
     orchestrator = routing.chat_route(db, settings, chat, prefs)  # chat's choice, else the admin default
     # A non-admin's pick must be on the admin's list (Settings → Models for users); else the first allowed model.
     orchestrator = llm_access.enforce(db, settings, user, orchestrator)
@@ -516,6 +525,8 @@ def run_stream(
         except project_scope.ScopeError as exc:
             yield {"type": "error", "detail": f"This chat's project is not available: {exc}"}
             return
+        if observe:
+            scope = _evolve.readonly_scope(scope)  # no graph, workspace, transcript or seed writes from this chat
         # Tools default to the open entity: make the chat's project that entity unless the
         # page already points at something inside it (a job or file).
         context = dict(boundary.page(db, scope.project_id, context) or {})
@@ -669,10 +680,16 @@ def run_stream(
     if superadmin:
         packs_loaded.add("admin")
     packs_loaded = set(tool_registry.tool_tree.minimal(packs_loaded & set(tool_registry.PACKS)))
+    # The project wall, plus AutoEvolve: an Observe chat only gets its read-only allowlist, and
+    # ``evolve_propose`` exists only in AutoEvolve chats.
+    from . import evolve as _evolve
+
+    hidden_tools = boundary.hidden_tools(scope) | _evolve.hidden_tools(
+        prefs, tool_registry.TOOLS.keys(), db=db, chat_id=chat["id"])
     available_specs = tool_registry.available_specs(
         web_enabled=web_enabled, is_admin=is_admin, shell_enabled=shell_enabled and shell_ready,
         browser_enabled=browser_ready, privilege_level=privilege_level, superadmin=superadmin,
-        onboarding_mode=onboarding_mode, exclude=boundary.hidden_tools(scope))
+        onboarding_mode=onboarding_mode, exclude=hidden_tools)
     available = {spec.name for spec in available_specs}
 
     def offered_tools() -> list[dict]:
@@ -680,7 +697,7 @@ def run_stream(
             web_enabled=web_enabled, is_admin=is_admin, shell_enabled=shell_enabled and shell_ready,
             packs=None if (tool_loading == "all" or onboarding_mode) else packs_loaded,
             browser_enabled=browser_ready, privilege_level=privilege_level, superadmin=superadmin,
-            onboarding_mode=onboarding_mode, exclude=boundary.hidden_tools(scope),
+            onboarding_mode=onboarding_mode, exclude=hidden_tools,
         ))
 
     tools = offered_tools()
@@ -729,7 +746,7 @@ def run_stream(
                              extra_session=journal_text + chat_summary.prompt_block(chat_digest),
                              max_steps=prompt_steps, mark_lessons_shown=mark_lessons, query=prompt)
 
-    messages = [{"role": "system", "content": build_system(mark_lessons=True)}]
+    messages = [{"role": "system", "content": build_system(mark_lessons=not observe)}]
     history = store.history(db, chat["id"], agent_settings.numeric(settings, "history_messages", 24, int),
                             turns=history_turns)
     budget = agent_settings.numeric(settings, "context_chars", 160_000, int)
@@ -949,7 +966,7 @@ def run_stream(
     revision_bonus_granted = False
     heavy_steps_threshold = agent_settings.numeric(raw_settings, "hindsight_heavy_steps", hindsight.HEAVY_STEPS_DEFAULT, int)
     max_heavy_loops = agent_settings.numeric(raw_settings, "hindsight_max_loops", hindsight.BALLER_REVIEWS, int)
-    if not onboarding_mode:
+    if not onboarding_mode and not observe:  # an unattended episode records no lessons in the shared ledger
         try:
             hindsight_route = hindsight.route(db, raw_settings, orchestrator, prefs=prefs)
         except Exception:  # noqa: BLE001 - no reviewer is better than no turn
@@ -957,7 +974,7 @@ def run_stream(
             hindsight_route = None
 
     # Helios — dedicated parallel Session Visualizer & Artifact Agent (yields when orchestrator handles visuals).
-    helios_mode = "off" if onboarding_mode else helios.mode_for(raw_settings, prefs)
+    helios_mode = "off" if (onboarding_mode or observe) else helios.mode_for(raw_settings, prefs)
     helios_route = None
     if helios_mode != "off":
         try:
@@ -1597,6 +1614,8 @@ def run_stream(
             draft_text = ""
             graph_source_key = model_node_key
             graph_fed_from = []
+            if observe:
+                calls = _evolve.sanitize_calls(calls)  # add_to_graph, save, show, mark_pareto … forced to false
             entry = {"role": "assistant", "content": content or "", "tool_calls": calls}
             if raw_blocks:
                 entry["_raw"] = raw_blocks
@@ -1694,6 +1713,9 @@ def run_stream(
                 else:
                     ask_why = autonomy.approval_reason(free, spec, parsed, tool_ctx) if spec is not None else ""
                     needs_approval = bool(ask_why)
+                    observe_denied = bool(observe and needs_approval)
+                    if observe_denied:
+                        needs_approval = False  # nobody is there to click: no approval card and no 600 s wait
                     yield {
                         "type": "tool_call",
                         "id": call_id,
@@ -1715,6 +1737,12 @@ def run_stream(
                         db.rollback()
                     result = None
                     ok = True
+                    if observe_denied:
+                        result, ok = {"ok": False, "error": f"{name} needs approval, and an AutoEvolve episode runs "
+                                                             f"unattended. It did not run. {ask_why}",
+                                      "hint": "Nobody is there to approve it. Do not retry it or work around it; "
+                                              "continue with the read-only tools."}, False
+                        error_kind = "permission"
                     # -- approval gate ------------------------------------------------
                     if needs_approval:
                         approval_id = approvals.create(chat["id"])
@@ -2366,7 +2394,7 @@ def run_stream(
                     (last_assistant["id"],),
                 )
         store.touch(db, chat["id"])
-        if scope is not None:
+        if scope is not None and not observe:
             try:
                 from . import transcripts
 

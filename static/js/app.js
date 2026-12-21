@@ -5952,9 +5952,9 @@ const Views = {
                     </div>
                     ${(window.PHONOS_CONFIG && window.PHONOS_CONFIG.copilot) ? `
                     <div class="tab-v2" data-tab="copilot" style="--tab-accent: #22d3ee;"
-                         onclick="(function(){var f=document.getElementById('project-copilot-frame-${projectId}'); if(f && !f.getAttribute('src')) f.setAttribute('src', f.dataset.src);})()">
+                         onclick="(function(){var f=document.getElementById('project-copilot-frame-${projectId}'); if(f && !f.getAttribute('src')) f.setAttribute('src', f.dataset.src);})(); App.onEvolveTabShown(${projectId});">
                         <img src="/static/img/copilot-protein.svg" class="tab-v2-icon pchat-protein-tab-icon" alt="" aria-hidden="true">
-                        Pandora
+                        AutoEvolve
                     </div>` : ''}
                     <div class="tab-v2" data-tab="history" style="--tab-accent: #f59e0b;">
                         <svg class="tab-v2-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="color: #f59e0b;">
@@ -6366,7 +6366,7 @@ const Views = {
                         <div class="project-copilot-bar">
                             <div class="project-copilot-bar__left">
                                 <img src="/static/img/copilot-protein.svg" class="pchat-protein-icon" alt="" aria-hidden="true">
-                                <span class="project-copilot-bar__title">Project Pandora</span>
+                                <span class="project-copilot-bar__title">AutoEvolve &amp; Pandora</span>
                             </div>
                             <div class="project-copilot-bar__right">
                                 <div class="pchat-mode-switch" role="group" aria-label="Switch between Project Chat and Pandora">
@@ -6385,13 +6385,20 @@ const Views = {
                                 <a class="pchat-header-btn" href="/agent?project=${projectId}" target="_blank" rel="noopener" style="text-decoration:none;">Open Tab ↗</a>
                             </div>
                         </div>
-                        <div class="project-copilot-frame-wrap" style="height: calc(100vh - 268px); min-height: 540px; border: 1px solid var(--color-border, rgba(255,255,255,.15)); border-radius: 12px; overflow: hidden;">
-                            <iframe id="project-copilot-frame-${projectId}" title="Phonos Pandora for this project"
-                                data-src="/agent?project=${projectId}&embed=1"
-                                style="width: 100%; height: 100%; border: 0; display: block;"
-                                allow="microphone; clipboard-write"></iframe>
+                        <div class="aev-switch" role="group" aria-label="AutoEvolve or Pandora chat">
+                            <button type="button" id="aev-seg-evolve-${projectId}" aria-pressed="true" onclick="App.setEvolveView(${projectId}, 'evolve')">AutoEvolve</button>
+                            <button type="button" id="aev-seg-chat-${projectId}" aria-pressed="false" onclick="App.setEvolveView(${projectId}, 'chat')">Pandora chat</button>
                         </div>
-                        <p class="text-xs text-muted" style="margin-top: 6px;">Pandora works inside this project: its chats are saved to <code>chat/*.mxt</code>, its files to <code>copilot/</code>, database imports to <code>database-imports/</code>.</p>
+                        <div id="aev-pane-${projectId}"><div id="aev-host-${projectId}"></div></div>
+                        <div id="aev-chat-${projectId}" hidden>
+                            <div class="project-copilot-frame-wrap" style="height: calc(100vh - 268px); min-height: 540px; border: 1px solid var(--color-border, rgba(255,255,255,.15)); border-radius: 12px; overflow: hidden;">
+                                <iframe id="project-copilot-frame-${projectId}" title="Phonos Pandora for this project"
+                                    data-src="/agent?project=${projectId}&embed=1"
+                                    style="width: 100%; height: 100%; border: 0; display: block;"
+                                    allow="microphone; clipboard-write"></iframe>
+                            </div>
+                            <p class="text-xs text-muted" style="margin-top: 6px;">Pandora works inside this project: its chats are saved to <code>chat/*.mxt</code>, its files to <code>copilot/</code>, database imports to <code>database-imports/</code>.</p>
+                        </div>
                     </div>` : ''}
                     <div class="tab-pane" data-pane="team" style="display: none;">
                         <div class="grid grid-2" style="gap: var(--space-4);">
@@ -6744,13 +6751,29 @@ const Views = {
         `;
 
         // Tab switching logic for enhanced tabs
+        // The tabs are divs: give them tab semantics and keyboard access (WCAG 2.1.1, 4.1.2).
+        document.querySelectorAll('.tabs-v2').forEach(list => list.setAttribute('role', 'tablist'));
         document.querySelectorAll('.tabs-v2 .tab-v2').forEach(tab => {
+            tab.setAttribute('role', 'tab');
+            tab.tabIndex = 0;
+            tab.setAttribute('aria-selected', tab.classList.contains('active') ? 'true' : 'false');
+            tab.addEventListener('keydown', (ev) => {
+                if (ev.target !== tab) return;
+                if (ev.key === 'Enter' || ev.key === ' ' || ev.key === 'Spacebar') {
+                    ev.preventDefault();
+                    tab.click();
+                }
+            });
             tab.addEventListener('click', () => {
                 const tabName = tab.dataset.tab;
 
                 // Update active tab
-                document.querySelectorAll('.tabs-v2 .tab-v2').forEach(t => t.classList.remove('active'));
+                document.querySelectorAll('.tabs-v2 .tab-v2').forEach(t => {
+                    t.classList.remove('active');
+                    t.setAttribute('aria-selected', 'false');
+                });
                 tab.classList.add('active');
+                tab.setAttribute('aria-selected', 'true');
 
                 // Close education panel when switching away from gradebook
                 if (tabName !== 'gradebook') {
@@ -6761,6 +6784,9 @@ const Views = {
                 document.querySelectorAll('.tab-pane').forEach(pane => {
                     pane.style.display = pane.dataset.pane === tabName ? 'block' : 'none';
                 });
+
+                // AutoEvolve polls only while its tab is the one shown (its own tab click starts it again)
+                if (tabName !== 'copilot' && window.AutoEvolveView) window.AutoEvolveView.deactivate(projectId);
 
                 // Keep the bottom-right quick-action FAB out of the way in Chat/Pandora tabs
                 const quickFab = document.getElementById('quick-action-fab');
@@ -24509,6 +24535,7 @@ if signature == expected:
                     state.activeStylePreset = '';
                     layers[k].on = !layers[k].on;
                     toggle.classList.toggle('active', layers[k].on);
+                    toggle.setAttribute('aria-pressed', String(layers[k].on));
                     this.applyMolVisDisplayLayers();
                     return;
                 }
@@ -24743,13 +24770,17 @@ if signature == expected:
 
         const sceneTree = document.getElementById('mol-vis-scene-tree');
         if (sceneTree) {
+            const picker = document.getElementById('mv-edit-file');
             const markActive = (id) => {
                 const v = state.viewer;
                 if (!v || typeof v.setActiveEntry !== 'function') return;
                 if (!v.setActiveEntry(id)) return;
                 this.syncMolVisEditTarget();
                 window.PhonosVisualizerWorkbench?.syncSceneBadge?.();
+                if (picker) picker.value = id;
                 sceneTree.querySelectorAll('[data-scene-row]').forEach((row) => {
+                    const target = row.querySelector('[data-scene-target]');
+                    if (target) target.checked = row.dataset.sceneRow === id;
                     row.classList.toggle('is-active', row.dataset.sceneRow === id);
                     row.querySelector('.mv-scene-item-name')?.setAttribute('aria-pressed', String(row.dataset.sceneRow === id));
                 });
@@ -24757,7 +24788,14 @@ if signature == expected:
                 // reflect the entry that is now being edited.
                 this.refreshMolVisAppearancePanel();
             };
+            picker?.addEventListener('change', () => markActive(picker.value));
             sceneTree.addEventListener('change', (e) => {
+                const target = e.target.closest('[data-scene-target]');
+                if (target) {
+                    if (target.checked) markActive(target.dataset.sceneTarget);
+                    target.checked = target.dataset.sceneTarget === state.viewer?.getActiveEntryId?.();
+                    return;
+                }
                 const v = state.viewer;
                 if (!v) return;
                 const visCb = e.target.closest('[data-scene-vis]');
@@ -24787,21 +24825,28 @@ if signature == expected:
                     for (const layer of Object.values(layers)) if (layer.on) layer.color = colorInp.value;
                     state.activeStylePreset = '';
                     this.refreshMolVisAppearancePanel();
-                    v.setStructureColor(colorInp.dataset.sceneColor, colorInp.value);
+                    if (v.supportsDisplayLayers?.()) this.applyMolVisDisplayLayers();
+                    else v.setStructureColor(colorInp.dataset.sceneColor, colorInp.value);
                 }
             });
             sceneTree.addEventListener('input', (e) => {
                 const v = state.viewer;
                 const opRange = e.target.closest('[data-scene-op]');
                 if (v && opRange) {
-                    const pct = Math.max(5, Math.min(100, parseInt(opRange.value, 10) || 100));
+                    const pct = Math.max(0, Math.min(100, parseInt(opRange.value, 10) || 0));
                     const valLbl = sceneTree.querySelector(`[data-scene-opval="${CSS.escape(opRange.dataset.sceneOp)}"]`);
                     if (valLbl) valLbl.textContent = `${pct}%`;
                     markActive(opRange.dataset.sceneOp);
                     const layers = this.ensureMolVisDisplayLayers();
                     for (const layer of Object.values(layers)) if (layer.on) layer.opacity = pct / 100;
                     this.refreshMolVisAppearancePanel();
-                    if (typeof v.setStructureOpacity === 'function') {
+                    if (v.supportsDisplayLayers?.()) {
+                        this.throttleMolVisLayerUpdate('scene-opacity', () => {
+                            const keys = this.molVisLayerOrder.filter(k => layers[k].on);
+                            if (keys.some(k => !v.hasDisplayLayer(k))) this.applyMolVisDisplayLayers();
+                            else for (const k of keys) v.updateDisplayLayerOpacity(k, layers[k].opacity);
+                        });
+                    } else if (typeof v.setStructureOpacity === 'function') {
                         v.setStructureOpacity(opRange.dataset.sceneOp, pct / 100);
                     } else if (typeof v.setStructureStyle === 'function') {
                         v.setStructureStyle(opRange.dataset.sceneOp, { opacity: pct / 100 });
@@ -24827,7 +24872,7 @@ if signature == expected:
                 }
                 // Clicking anywhere else on the row selects it as the edit target.
                 const row = e.target.closest('[data-scene-row]');
-                if (row && !e.target.closest('[data-scene-vis], [data-scene-align]')) markActive(row.dataset.sceneRow);
+                if (row && !e.target.closest('.mv-eye, [data-scene-target], [data-scene-vis], [data-scene-align]')) markActive(row.dataset.sceneRow);
             });
         }
 
@@ -28554,7 +28599,7 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
             layers.surface.on = true; layers.surface.opacity = 0.28;
             state.colorScheme = 'chainid';
             if (typeof v.setRenderQuality === 'function') v.setRenderQuality('standard');
-            if (state.structureLigands && state.structureLigands.length && typeof v.zoomToLigands === 'function') {
+            if (v.getActiveEntry?.()?.isPrimary !== false && state.structureLigands && state.structureLigands.length && typeof v.zoomToLigands === 'function') {
                 try { v.zoomToLigands(state.structureLigands); } catch (e) {}
             }
         } else if (preset === 'illustrative') {
@@ -29202,8 +29247,8 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
             const colorVal = l.color || this.molVisDefaultLayerColors[key] || '#3b82f6';
             return `
                 <div class="mol-vis-layer">
-                    <button type="button" class="mol-vis-layer-toggle${l.on ? ' active' : ''}" data-layer-toggle="${key}">${this.molVisLayerLabels[key]}</button>
-                    <input type="range" class="mol-vis-layer-op" data-layer-op="${key}" min="0" max="100" value="${op}" title="Opacity">
+                    <button type="button" class="mol-vis-layer-toggle${l.on ? ' active' : ''}" data-layer-toggle="${key}" aria-pressed="${!!l.on}">${this.molVisLayerLabels[key]}</button>
+                    <input type="range" class="mol-vis-layer-op" aria-label="${this.molVisLayerLabels[key]} opacity" data-layer-op="${key}" min="0" max="100" value="${op}" title="Opacity">
                     <span class="mol-vis-layer-opval" data-layer-opval="${key}">${op}%</span>
                     <input type="color" class="mol-vis-layer-color" data-layer-color="${key}" value="${colorVal}" title="Custom color">
                     <button type="button" class="mol-vis-layer-auto${l.color == null ? ' active' : ''}" data-layer-auto="${key}" title="Auto colour (follow scheme)">Auto</button>
@@ -29220,12 +29265,12 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
                 <div>
                     <label class="mol-vis-field-label">Quick Style Presets</label>
                     <div class="mol-vis-preset-grid">
-                        <button type="button" class="mol-vis-preset-btn${activePreset === 'confidence' ? ' active' : ''}" data-vis-preset="confidence">Confidence</button>
-                        <button type="button" class="mol-vis-preset-btn${activePreset === 'pocket' ? ' active' : ''}" data-vis-preset="pocket">Pocket</button>
-                        <button type="button" class="mol-vis-preset-btn${activePreset === 'illustrative' ? ' active' : ''}" data-vis-preset="illustrative">Illustrative</button>
-                        <button type="button" class="mol-vis-preset-btn${activePreset === 'hydrophobic' ? ' active' : ''}" data-vis-preset="hydrophobic">Hydrophobic</button>
-                        <button type="button" class="mol-vis-preset-btn${activePreset === 'secondary' ? ' active' : ''}" data-vis-preset="secondary">Sec. Struct</button>
-                        <button type="button" class="mol-vis-preset-btn${activePreset === 'wireframe' ? ' active' : ''}" data-vis-preset="wireframe">Wireframe</button>
+                        <button type="button" class="mol-vis-preset-btn${activePreset === 'confidence' ? ' active' : ''}" data-vis-preset="confidence" title="Color by prediction confidence"><svg viewBox="0 0 40 24" fill="none" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path stroke="#f59e42" d="M3 16Q8 2 14 12"/><path stroke="#62d9ec" d="M14 12Q20 22 26 12"/><path stroke="#508aff" d="M26 12Q32 2 37 8"/></svg>Confidence</button>
+                        <button type="button" class="mol-vis-preset-btn${activePreset === 'pocket' ? ' active' : ''}" data-vis-preset="pocket" title="Highlight the ligand pocket"><svg viewBox="0 0 40 24" fill="none" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path stroke="#79bbff" d="M3 7Q9 5 12 13T27 13T37 7"/><circle fill="#ffb365" stroke="none" cx="20" cy="8" r="4"/></svg>Pocket</button>
+                        <button type="button" class="mol-vis-preset-btn${activePreset === 'illustrative' ? ' active' : ''}" data-vis-preset="illustrative" title="Emphasize outlines and shading"><svg viewBox="0 0 40 24" fill="none" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path stroke="#83cdf8" stroke-width="8" d="M5 16C14 -11 24 35 35 7"/><path stroke="#162d49" stroke-width="3" d="M5 16C14 -11 24 35 35 7"/></svg>Illustrative</button>
+                        <button type="button" class="mol-vis-preset-btn${activePreset === 'hydrophobic' ? ' active' : ''}" data-vis-preset="hydrophobic" title="Show the hydrophobic surface"><svg viewBox="0 0 40 24" fill="none" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path fill="#79c5dc" stroke="none" d="M5 17Q0 3 14 6Q21 -2 27 7Q39 5 36 17Q30 23 22 18Q13 24 5 17"/><path fill="#efa263" stroke="none" d="M14 6Q21 -2 27 7Q35 16 22 18Q12 17 14 6"/></svg>Hydrophobic</button>
+                        <button type="button" class="mol-vis-preset-btn${activePreset === 'secondary' ? ' active' : ''}" data-vis-preset="secondary" title="Color helices, sheets and coils"><svg viewBox="0 0 40 24" fill="none" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path stroke="#ef7387" d="M4 13Q10 -2 13 12T21 10"/><path stroke="#70baff" d="M25 11h10m-4-4 5 4-5 4"/></svg>Sec. Struct</button>
+                        <button type="button" class="mol-vis-preset-btn${activePreset === 'wireframe' ? ' active' : ''}" data-vis-preset="wireframe" title="Display a thin line representation"><svg viewBox="0 0 40 24" fill="none" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path stroke="#92d7ca" stroke-width="1.6" d="M2 5l8 6v8m0-8 9-5 9 5v8m0-8 9-5M19 6v11l9 2 9-5"/></svg>Wireframe</button>
                     </div>
                 </div>
                 <div>
@@ -29251,7 +29296,7 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
                     </select>
                 </div>
                 <div>
-                    <label class="mol-vis-field-label">Displays — toggle to overlay</label>
+                    <label class="mol-vis-field-label">Layers · combine styles and adjust opacity</label>
                     <div class="mol-vis-layers">${this.molVisLayerOrder.map(row).join('')}</div>
                 </div>
                 <div>
@@ -29307,45 +29352,10 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
         const scheme = document.getElementById('mol-vis-color-scheme')?.value || state.colorScheme || 'chainid';
         const activeKeys = this.molVisLayerOrder.filter((k) => layers[k].on);
         const single = activeKeys[0];
-        const hasLigand = !!(ld && ld.on !== false) || (state.structureLigands && state.structureLigands.length > 0);
-        // Appearance edits follow the structure selected in SCENE. With more than
-        // one structure loaded the native preset path is off-limits: it reloads the
-        // whole scene and would wipe every overlay, so always rebuild the target
-        // structure's representations instead.
-        const entryId = typeof v.getActiveEntryId === 'function' ? v.getActiveEntryId() : null;
-        const multiEntry = (typeof v.getSceneEntries === 'function' ? v.getSceneEntries().length : 0) > 1;
-
-        // The slow raw-rep "overlay" path is needed in any of these cases:
-        //   - user stacked multiple polymer layers (e.g. cartoon + surface)
-        //   - any layer has a custom colour / partial opacity
-        //   - ligand display has a custom style / colour / opacity
-        //   - user picked a single non-cartoon style but the structure has
-        //     a ligand of interest — we still need to render the ligand as
-        //     ball-and-stick alongside the chosen polymer style, which only
-        //     the overlay path can do (the fast PDBeMolstar visualStyle path
-        //     applies one rep to the polymer component and would clobber the
-        //     ligand or hide it)
-        // The common single-cartoon-with-default-ligand case falls through
-        // to the fast native preset, which is significantly cheaper.
-        const hasCustom = (l) => l && (l.color || (l.opacity != null && l.opacity < 0.999));
-        const ligandCustom = ld && (hasCustom(ld) || (ld.style && ld.style !== 'ball-and-stick'));
-        const needsOverlay = multiEntry || !single || ld?.on === false
-            || activeKeys.length > 1
-            || activeKeys.some((k) => hasCustom(layers[k]))
-            || ligandCustom
-            || (single && single !== 'cartoon' && hasLigand);
-
-        if (needsOverlay && typeof v.supportsDisplayLayers === 'function' && v.supportsDisplayLayers()) {
-            // When skipStyleReload is true AND overlay reps already exist for the
-            // structure being edited, update the theme in-place via Mol*'s
-            // representation transform API instead of clearing and rebuilding.
-            if (opts.skipStyleReload && !multiEntry && typeof v.hasDisplayLayer === 'function') {
-                const reps = v._activeLayerReps ? v._activeLayerReps() : null;
-                if (reps && Object.keys(reps).length > 0) {
-                    try { v.updateDisplayLayerColorTheme(scheme, layers, ld); return; }
-                    catch (e) { console.warn('[MolVis] updateDisplayLayerColorTheme failed, rebuilding', e); }
-                }
-            }
+        const entryId = v.getActiveEntryId?.();
+        // Keep simple and layered styles on the same structure subtree. Reloading
+        // the native preset here invalidates refs held by queued layer edits.
+        if (v.supportsDisplayLayers?.()) {
             const layerArr = this.molVisLayerOrder.map((k) => ({
                 type: k, on: !!layers[k].on, opacity: layers[k].opacity, color: layers[k].color
             }));
@@ -29353,9 +29363,8 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
             catch (e) { console.warn('[MolVis] setDisplayLayers failed, using native path', e); }
         }
 
-        // Fast native path (single render). Only safe with a single structure: a
-        // reload would destroy every overlay, so multi-structure scenes were
-        // handled by the overlay branch above.
+        // Legacy viewers can reload only when no other files are at risk.
+        if (v.getSceneEntries?.().length > 1) return false;
         if (!opts.skipStyleReload) {
             try {
                 if (!single) {
@@ -29405,6 +29414,7 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
         const state = this.molecularVisualizerState;
         const v = state.viewer;
         if (!v) return true;
+        window.PhonosVisualizerWorkbench?.onAppearanceChanged?.();
         const isOn = key === '__ligand'
             ? (state.ligandDisplay && state.ligandDisplay.on !== false)
             : !!(state.displayLayers && state.displayLayers[key] && state.displayLayers[key].on);
@@ -29414,6 +29424,8 @@ input[type=checkbox] { accent-color: var(--dp-accent); }
         if (change.opacity != null && typeof v.updateDisplayLayerOpacity === 'function') {
             v.updateDisplayLayerOpacity(key, change.opacity); return true;
         }
+        // A uniform theme cannot override existing overpaint. Rebuild to remove it.
+        if (change.color != null && ['plddt','charge','bfactor'].includes(state.colorScheme)) return false;
         if (change.color != null && typeof v.updateDisplayLayerColor === 'function') {
             v.updateDisplayLayerColor(key, change.color); return true;
         }
@@ -45378,10 +45390,40 @@ const App = {
         }
     },
 
+    // The project's AutoEvolve tab holds two views: the AutoEvolve overview and the Pandora chat (iframe).
+    setEvolveView(projectId, view) {
+        const evolve = view !== 'chat';
+        const pane = document.getElementById('aev-pane-' + projectId);
+        const chat = document.getElementById('aev-chat-' + projectId);
+        if (!pane || !chat) return;
+        pane.hidden = !evolve;
+        chat.hidden = evolve;
+        const segEvolve = document.getElementById('aev-seg-evolve-' + projectId);
+        const segChat = document.getElementById('aev-seg-chat-' + projectId);
+        if (segEvolve) segEvolve.setAttribute('aria-pressed', evolve ? 'true' : 'false');
+        if (segChat) segChat.setAttribute('aria-pressed', evolve ? 'false' : 'true');
+        try { localStorage.setItem('phonos-evolve-view-' + projectId, evolve ? 'evolve' : 'chat'); } catch (err) { /* private mode */ }
+        if (evolve) {
+            const host = document.getElementById('aev-host-' + projectId);
+            if (host && window.AutoEvolveView) window.AutoEvolveView.mount(host, projectId);
+        } else if (window.AutoEvolveView) {
+            window.AutoEvolveView.deactivate(projectId);
+            const frame = document.getElementById('project-copilot-frame-' + projectId);
+            if (frame && !frame.getAttribute('src') && frame.dataset.src) frame.setAttribute('src', frame.dataset.src);
+        }
+    },
+
+    onEvolveTabShown(projectId) {
+        let view = 'evolve';
+        try { view = localStorage.getItem('phonos-evolve-view-' + projectId) === 'chat' ? 'chat' : 'evolve'; } catch (err) { /* private mode */ }
+        this.setEvolveView(projectId, view);
+    },
+
     switchProjectTabToCopilot(projectId) {
         const copilotTab = document.querySelector('.tabs-v2 .tab-v2[data-tab="copilot"]');
         if (copilotTab) {
             copilotTab.click();
+            this.setEvolveView(projectId, 'chat');
         } else {
             window.location.href = projectId ? `/agent?project=${encodeURIComponent(projectId)}` : '/agent';
         }
@@ -51346,6 +51388,7 @@ const App = {
         const frame = document.getElementById('project-copilot-frame-' + projectId);
         if (!tab || !frame) return;
         tab.click();                              // shows the pane and, on first use, sets the iframe's src
+        this.setEvolveView(projectId, 'chat');    // the prompt goes to the chat, not the AutoEvolve overview
         const send = () => {
             if (frame.contentWindow) frame.contentWindow.postMessage({ type: 'phonos-agent-ask', text: text }, window.location.origin);
         };

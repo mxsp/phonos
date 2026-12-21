@@ -2219,6 +2219,15 @@ def execute_tool(ctx: ToolContext, name: str, arguments: dict | str, *, web_enab
     refused = boundary.refusal(ctx, name, arguments)
     if refused:
         raise ToolError(refused, kind="permission")
+    if (ctx.extras or {}).get("observe"):
+        # An unattended AutoEvolve (Observe) turn: only the allowlist runs, and its arguments are checked here again
+        # (after the runner's own validation renamed near-miss keys), so no write switch reaches a handler.
+        from . import evolve
+
+        if name not in evolve.OBSERVE_TOOLS:
+            raise ToolError(f"{name} is not available in an AutoEvolve episode (it only reads and proposes).",
+                            kind="permission")
+        arguments = evolve.sanitize_args(name, arguments)
     try:
         result = spec.handler(ctx, arguments)
         ctx.db.commit()
@@ -2269,6 +2278,8 @@ from .vision_tools import VISION_SPECS  # noqa: E402
 from .scholar_tools import SCHOLAR_SPECS  # noqa: E402
 from .playbooks import PLAYBOOK_SPECS  # noqa: E402
 from .campaign import CAMPAIGN_SPECS  # noqa: E402
+from .knowledge_tools import KNOWLEDGE_SPECS  # noqa: E402
+from .evolve_tools import EVOLVE_SPECS  # noqa: E402
 from .verifier import VERIFIER_SPECS  # noqa: E402
 from .teams import TEAM_SPECS  # noqa: E402
 from .subgoals import SUBGOAL_SPECS  # noqa: E402
@@ -2297,6 +2308,8 @@ TOOL_SPECS.extend(SCHOLAR_SPECS)
 TOOL_SPECS.extend(MCP_SPECS)
 TOOL_SPECS.extend(PLAYBOOK_SPECS)
 TOOL_SPECS.extend(CAMPAIGN_SPECS)
+TOOL_SPECS.extend(KNOWLEDGE_SPECS)
+TOOL_SPECS.extend(EVOLVE_SPECS)
 TOOL_SPECS.extend(VERIFIER_SPECS)
 TOOL_SPECS.extend(TEAM_SPECS)
 TOOL_SPECS.extend(SUBGOAL_SPECS)
@@ -2384,11 +2397,16 @@ def tool_search(ctx: ToolContext, args: dict) -> dict:
         raise ToolError(f"Unknown node '{pack}'. Top-level nodes: {', '.join(n.path for n in sorted(tool_tree.roots(), key=lambda n: n.path))}."
                         + (f" Did you mean: {', '.join(close)}?" if close else ""))
     extras = ctx.extras or {}
+    hidden = set(boundary.hidden_tools(extras.get("scope")))
+    if extras.get("observe"):
+        from . import evolve
+
+        hidden |= {n for n in TOOLS if n not in evolve.OBSERVE_TOOLS}  # an AutoEvolve episode is not told about the rest
     specs = available_specs(web_enabled=bool(extras.get("web_enabled", True)), is_admin=ctx.is_admin,
                             shell_enabled=bool(extras.get("shell_ready", False)),
                             browser_enabled=bool(extras.get("browser_enabled")),
                             privilege_level=ctx.privilege_level, superadmin=ctx.superadmin,
-                            exclude=boundary.hidden_tools(extras.get("scope")))
+                            exclude=hidden)
     loaded = set(extras.get("packs_loaded") or [])
     if not query and not pack:
         roots = sorted(tool_tree.roots(), key=lambda n: n.path)

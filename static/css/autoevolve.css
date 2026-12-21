@@ -1,0 +1,99 @@
+/* AutoEvolve tab (project page). Uses the app's theme variables; mobile first, one column below 760 px. */
+.aev { display: grid; gap: 14px; color: var(--color-text-primary, #f5f5f7); font-size: 14px; }
+.aev * { box-sizing: border-box; min-width: 0; }
+/* Visually hidden, still read by screen readers (clip-rect pattern) */
+.aev-sr { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+.aev.is-busy { cursor: progress; }
+.aev.is-busy .aev-btn, .aev.is-busy select { opacity: .7; }
+.aev h3[tabindex="-1"]:focus { outline: none; }
+.aev h3[tabindex="-1"]:focus-visible { outline: 3px solid var(--color-accent-light, #409cff); outline-offset: 2px; border-radius: 4px; }
+.aev[hidden], .aev [hidden] { display: none !important; }
+
+.aev-alert { padding: 10px 14px; border-radius: 10px; border: 1px solid var(--accent-danger, #ff453a); background: rgba(255, 69, 58, .12); color: var(--color-text-primary, #f5f5f7); }
+/* The live region stays rendered while empty (an inserted role=alert is announced less reliably than a filled one) */
+.aev .aev-alert:empty { position:absolute; width:1px; height:1px; clip-path:inset(50%); overflow:hidden; padding:0; border:0; }
+.aev-card { background: var(--color-bg-secondary, #1c1c1e); border: 1px solid var(--color-border, rgba(255,255,255,.1)); border-radius: 12px; padding: 14px 16px; overflow: hidden; }
+.aev-title, .aev-h { margin: 0 0 8px; font-size: 15px; font-weight: 700; letter-spacing: .01em; }
+.aev-count { color: var(--color-text-secondary, #aeaeb2); font-weight: 600; }
+.aev-status { margin: 0 0 10px; line-height: 1.5; color: var(--color-text-secondary, #aeaeb2); }
+.aev-note { margin: 6px 0 0; color: var(--color-text-secondary, #aeaeb2); font-size: 13px; line-height: 1.45; }
+.aev-empty { margin: 0; color: var(--color-text-secondary, #aeaeb2); line-height: 1.5; }
+
+.aev-pill { display: inline-block; padding: 1px 10px; border-radius: 99px; font-size: 12px; font-weight: 700; border: 1px solid currentColor; }
+.aev-pill--off { color: var(--color-text-secondary, #aeaeb2); }
+.aev-pill--idle { color: var(--accent-success, #30d158); }
+.aev-pill--running { color: var(--color-accent-light, #409cff); }
+.aev-pill--paused { color: var(--accent-warning, #ffd60a); }
+
+.aev-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; }
+.aev-field { display: grid; gap: 4px; font-size: 12px; color: var(--color-text-secondary, #aeaeb2); }
+.aev-field input, .aev-field select { height: 38px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--color-border-light, rgba(255,255,255,.18)); background: var(--color-bg-primary, #1c1c1e); color: var(--color-text-primary, #f5f5f7); font: inherit; }
+/* Form-field borders need 3:1 against the card (WCAG 1.4.11). brutalist.css loads later, so be more specific. */
+.aev .aev-field input, .aev .aev-field select { border-color: var(--color-text-muted, #8e8e93); }
+.aev-btn { min-height: 38px; padding: 0 14px; border-radius: 8px; border: 1px solid var(--color-border-light, rgba(255,255,255,.18)); background: var(--color-bg-tertiary, #242426); color: var(--color-text-primary, #f5f5f7); font: inherit; font-weight: 600; cursor: pointer; }
+.aev-btn:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--color-bg-elevated, #2c2c2e); }
+.aev-btn:disabled, .aev-btn[aria-disabled="true"], .aev-field select:disabled { opacity: .5; cursor: not-allowed; }
+.aev-btn--primary { background: var(--color-accent-dark, #0071e3); border-color: transparent; color: #fff; }
+.aev-btn--primary:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--color-accent-dark, #0071e3); filter: brightness(.9); }
+.aev-btn--ghost { background: transparent; }
+.aev .aev-btn:focus-visible, .aev input:focus-visible, .aev select:focus-visible, .aev summary:focus-visible, .aev a:focus-visible, .aev .aev-scroll:focus-visible { outline: 3px solid var(--color-accent-light, #409cff); outline-offset: 2px; }
+
+.aev-settings { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 12px; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--color-border, rgba(255,255,255,.1)); }
+.aev-field--wide { grid-column: 1 / -1; }
+
+.aev-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; align-items: start; }
+.aev-wide { grid-column: 1 / -1; }
+@media (max-width: 760px) { .aev-grid { grid-template-columns: minmax(0, 1fr); } }
+
+.aev-list, .aev-feed, .aev-hot { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+/* padding + negative margin leave room for the 3 px focus ring (+ 2 px offset) that overflow would clip */
+.aev-scroll { max-height: 460px; overflow-y: auto; padding: 6px; margin: -6px; }
+@media (max-width: 760px) { .aev-scroll { max-height: none; overflow: visible; padding: 6px; margin: -6px; } }
+.aev-item { padding: 10px 12px; border-radius: 10px; border: 1px solid var(--color-border, rgba(255,255,255,.1)); background: var(--color-bg-primary, #1c1c1e); display: grid; gap: 6px; }
+.aev-item-top { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
+.aev-item-title { margin: 0; font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; }
+.aev-item-body { margin: 0; color: var(--color-text-secondary, #aeaeb2); line-height: 1.5; overflow-wrap: anywhere; }
+.aev-kind { display: inline-block; padding: 1px 8px; border-radius: 6px; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; background: var(--color-accent-muted, rgba(10,132,255,.15)); color: var(--color-accent-light, #409cff); white-space: nowrap; }
+.aev-when { color: var(--color-text-secondary, #aeaeb2); font-size: 12px; font-weight: 400; }
+.aev-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.aev-chip { display: inline-flex; align-items: center; min-height: 24px; padding: 1px 8px; border-radius: 99px; border: 1px solid var(--color-border-light, rgba(255,255,255,.18)); font-size: 12px; color: var(--color-text-primary, #f5f5f7); text-decoration: none; overflow-wrap: anywhere; }
+a.aev-chip:hover { background: var(--color-bg-hover, rgba(255,255,255,.08)); }
+.aev-pre { margin: 6px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; color: var(--color-text-secondary, #aeaeb2); }
+
+.aev-ev { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 10px; align-items: start; }
+.aev-ev--error .aev-kind, .aev-ev--timeout .aev-kind { background: rgba(255, 69, 58, .16); color: var(--accent-danger-light, #ff6961); }
+.aev-ev--pause .aev-kind { background: rgba(255, 214, 10, .16); color: var(--accent-warning, #ffd60a); }
+.aev summary { cursor: pointer; min-height: 24px; font-size: 12px; color: var(--color-text-secondary, #aeaeb2); }
+.aev-data { margin-top: 8px; }
+.aev-table { width: 100%; margin-top: 6px; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+.aev-table th, .aev-table td { padding: 3px 8px; border-bottom: 1px solid var(--color-border, rgba(255,255,255,.1)); text-align: right; font-weight: 400; }
+.aev-table thead th { color: var(--color-text-secondary, #aeaeb2); font-weight: 600; }
+.aev-table th:first-child, .aev-table td:first-child { text-align: left; }
+
+.aev-hot-top { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 10px; }
+.aev-hot-name { font-weight: 600; overflow-wrap: anywhere; }
+.aev-bar { height: 6px; margin-top: 4px; border-radius: 99px; background: var(--color-bg-elevated, #2c2c2e); overflow: hidden; }
+.aev-bar span { display: block; height: 100%; border-radius: 99px; background: var(--accent-warning, #ff9f0a); }
+
+.aev-chart { display: grid; grid-template-columns: repeat(30, minmax(0, 1fr)); gap: 3px; align-items: end; height: 110px; }
+.aev-day { position: relative; height: 100%; display: flex; align-items: flex-end; border-radius: 3px 3px 0 0; background: var(--color-bg-primary, #1c1c1e); }
+.aev-day i { position: absolute; left: 0; right: 0; bottom: 0; display: block; border-radius: 3px 3px 0 0; }
+.aev-day-all { background: #797980; background: color-mix(in srgb, var(--color-text-muted, #8e8e93) 85%, #000); min-height: 1px; }
+.aev-day-evo { background: var(--color-text-primary, #f5f5f7); }
+.aev-key { display: inline-block; width: 10px; height: 10px; margin: 0 4px 0 10px; border-radius: 2px; vertical-align: -1px; }
+.aev-key:first-child { margin-left: 0; }
+.aev-key--all { background: #797980; background: color-mix(in srgb, var(--color-text-muted, #8e8e93) 85%, #000); }
+.aev-key--evo { background: var(--color-text-primary, #f5f5f7); }
+
+/* The Pandora tab: AutoEvolve / Pandora chat switch */
+.aev-switch { display: inline-grid; grid-auto-flow: column; gap: 2px; padding: 3px; margin: 0 0 12px; border-radius: 10px; background: var(--color-bg-primary, #1c1c1e); border: 1px solid var(--color-border, rgba(255,255,255,.1)); }
+.aev-switch button { min-height: 36px; padding: 0 16px; border: 0; border-radius: 8px; background: transparent; color: var(--color-text-secondary, #aeaeb2); font: inherit; font-weight: 600; cursor: pointer; }
+.aev-switch button[aria-pressed="true"] { background: var(--color-bg-elevated, #2c2c2e); color: var(--color-text-primary, #f5f5f7); box-shadow: inset 0 -2px 0 var(--color-accent, #0a84ff); }
+.aev-switch button:focus-visible { outline: 3px solid var(--color-accent-light, #409cff); outline-offset: 2px; }
+
+@media (prefers-reduced-motion: reduce) { .aev * { transition: none !important; animation: none !important; } }
+@media (max-width: 480px) {
+    .aev-card { padding: 12px; }
+    .aev-ev { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+    .aev-btn { flex: 1 1 auto; }
+}

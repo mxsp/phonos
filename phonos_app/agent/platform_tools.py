@@ -245,7 +245,7 @@ def graph_delete(ctx: ToolContext, args: dict) -> dict:
     keys = args.get("keys") or []
     if not keys:
         raise ToolError("Pass the node keys to delete.")
-    result = _g(graph.delete_nodes, ctx.db, scope, keys)
+    result = _g(graph.delete_nodes, ctx.db, scope, keys, source="copilot", chat_id=ctx.chat_id)
     return {"ok": True, "summary": f"Removed {result['removed']} node(s) and their edges.", **result,
             "graph_changed": True}
 

@@ -666,7 +666,7 @@ PREF_KEYS = (
     "permission", "effort", "profile", "plan", "transcript", "checkpoint",
     "tools_loaded", "agent_graph", "privilege_level", "superadmin", "tour_mode", "work_mode",
     "sub_profile", "sub_model", "judge_profile", "judge_model", "frontier_calls",
-    "helios", "helios_profile", "helios_model", "helios_artifact_uid",
+    "helios", "helios_profile", "helios_model", "helios_artifact_uid", "evolve_level",
 )
 
 

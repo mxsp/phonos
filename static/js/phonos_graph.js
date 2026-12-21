@@ -119,6 +119,8 @@
     const SETTINGS_KEY = 'phonos.graph.settings.v1';
     const SETTING_DEFAULTS = {
         autorun: false,            // opt-in: keep the physics running, so the layout moves live and reacts to drags
+        mode3d: false,             // draw the graph in 3D (a canvas with a perspective camera) instead of flat SVG
+        spin: true,                // 3D: turn the graph slowly while nothing is hovered, selected or dragged
         orphans: true, arrows: false, colorGroups: true,
         textFade: 0.5, nodeSize: 1, linkWidth: 1,
         center: 0.5, repel: 10, linkForce: 1, linkDistance: 70,
@@ -270,6 +272,69 @@
         return sim;
     }
 
+    // ---- Rows of the settings panel (the gear), shared by the flat and the 3D view.
+    function gsSwitchRow(text, key, hint, onChange) {
+        const input = h('input', { type: 'checkbox', class: 'pg-switch-input', role: 'switch' });
+        input.checked = !!SETTINGS[key];
+        input.addEventListener('change', function () { SETTINGS[key] = input.checked; saveSettings(); onChange(input.checked); });
+        return h('label', { class: 'pg-gs-row', title: hint || null }, [
+            h('span', { class: 'pg-gs-label', text: text }), input, h('span', { class: 'pg-switch', 'aria-hidden': 'true' })]);
+    }
+    function gsSliderRow(text, key, min, max, stepBy, onInput) {
+        const shown = function () { return String(Math.round(SETTINGS[key] * 100) / 100); };
+        const value = h('span', { class: 'pg-gs-val', text: shown() });
+        const input = h('input', { type: 'range', class: 'pg-gs-range', min: String(min), max: String(max), step: String(stepBy), 'aria-label': text });
+        input.value = String(SETTINGS[key]);
+        input.addEventListener('input', function () { SETTINGS[key] = parseFloat(input.value); value.textContent = shown(); onInput(); });
+        input.addEventListener('change', saveSettings);
+        return h('label', { class: 'pg-gs-row pg-gs-slider' }, [h('span', { class: 'pg-gs-label' }, [text, value]), input]);
+    }
+    function gsSection(id, title, rows) {
+        const S = SETTINGS;
+        const content = h('div', { class: 'pg-gs-body' }, rows);
+        const head = h('button', { type: 'button', class: 'pg-gs-head', 'aria-expanded': S.open[id] ? 'true' : 'false' },
+            [h('span', { class: 'pg-gs-chev', 'aria-hidden': 'true' }), h('span', { text: title })]);
+        content.hidden = !S.open[id];
+        head.addEventListener('click', function () {
+            S.open[id] = !S.open[id];
+            content.hidden = !S.open[id];
+            head.setAttribute('aria-expanded', S.open[id] ? 'true' : 'false');
+            saveSettings();
+        });
+        return h('div', { class: 'pg-gs-section' }, [head, content]);
+    }
+    // The gear button that opens `panel`; the open state is kept in memo.panel.
+    function gsGear(memo, panel) {
+        const gear = button('', 'pg-icon-btn pg-graph-ctl pg-gs-gear', null, 'settings');
+        gear.setAttribute('aria-label', 'Graph settings');
+        gear.title = 'Graph settings';
+        const setPanel = function (open) {
+            memo.panel = !!open;
+            panel.hidden = !open;
+            gear.classList.toggle('is-active', !!open);
+            gear.setAttribute('aria-expanded', open ? 'true' : 'false');
+        };
+        gear.addEventListener('click', function () { setPanel(panel.hidden); });
+        panel.addEventListener('keydown', function (event) {
+            if (event.key === 'Escape') { event.stopPropagation(); setPanel(false); gear.focus(); }
+        });
+        setPanel(!!memo.panel);
+        return gear;
+    }
+    // The "2D / 3D" switch in the top-right controls: shows the view you get by clicking it.
+    function modeButton(opts) {
+        const to3d = !SETTINGS.mode3d;
+        const btn = h('button', { type: 'button', class: 'pg-graph-ctl pg-graph-autorun pg-graph-mode',
+            title: to3d ? 'Show the graph in 3D: drag to rotate, scroll to zoom' : 'Back to the flat 2D graph',
+            'aria-label': to3d ? 'Switch to the 3D graph' : 'Switch to the flat 2D graph' }, [h('span', { text: to3d ? '3D' : '2D' })]);
+        btn.addEventListener('click', function () {
+            SETTINGS.mode3d = to3d;
+            saveSettings();
+            if (typeof opts.rebuild === 'function') opts.rebuild();
+        });
+        return btn;
+    }
+
     function svgEl(tag, attrs) {
         const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
         Object.keys(attrs || {}).forEach(function (key) { el.setAttribute(key, attrs[key]); });
@@ -285,6 +350,7 @@
     // With SETTINGS.autorun the simulation runs live (animated, a dragged node pulls its neighbours along);
     // without it the layout is computed at once and stands still.
     function renderGraphCanvas(host, data, opts) {
+        if (SETTINGS.mode3d && (data.nodes || []).length) return renderGraph3D(host, data, opts);
         if (host._pgResize) { host._pgResize.disconnect(); host._pgResize = null; }
         if (host._pgStop) { host._pgStop(); host._pgStop = null; }
         clear(host);
@@ -903,35 +969,9 @@
             fit(false);
             kick();
         };
-        const switchRow = function (text, key, hint, onChange) {
-            const input = h('input', { type: 'checkbox', class: 'pg-switch-input', role: 'switch' });
-            input.checked = !!S[key];
-            input.addEventListener('change', function () { S[key] = input.checked; saveSettings(); onChange(input.checked); });
-            return h('label', { class: 'pg-gs-row', title: hint || null }, [
-                h('span', { class: 'pg-gs-label', text: text }), input, h('span', { class: 'pg-switch', 'aria-hidden': 'true' })]);
-        };
-        const sliderRow = function (text, key, min, max, stepBy, onInput) {
-            const shown = function () { return String(Math.round(S[key] * 100) / 100); };
-            const value = h('span', { class: 'pg-gs-val', text: shown() });
-            const input = h('input', { type: 'range', class: 'pg-gs-range', min: String(min), max: String(max), step: String(stepBy), 'aria-label': text });
-            input.value = String(S[key]);
-            input.addEventListener('input', function () { S[key] = parseFloat(input.value); value.textContent = shown(); onInput(); });
-            input.addEventListener('change', saveSettings);
-            return h('label', { class: 'pg-gs-row pg-gs-slider' }, [h('span', { class: 'pg-gs-label' }, [text, value]), input]);
-        };
-        const section = function (id, title, rows) {
-            const content = h('div', { class: 'pg-gs-body' }, rows);
-            const head = h('button', { type: 'button', class: 'pg-gs-head', 'aria-expanded': S.open[id] ? 'true' : 'false' },
-                [h('span', { class: 'pg-gs-chev', 'aria-hidden': 'true' }), h('span', { text: title })]);
-            content.hidden = !S.open[id];
-            head.addEventListener('click', function () {
-                S.open[id] = !S.open[id];
-                content.hidden = !S.open[id];
-                head.setAttribute('aria-expanded', S.open[id] ? 'true' : 'false');
-                saveSettings();
-            });
-            return h('div', { class: 'pg-gs-section' }, [head, content]);
-        };
+        const switchRow = gsSwitchRow;
+        const sliderRow = gsSliderRow;
+        const section = gsSection;
         const rebuild = function () { if (typeof opts.rebuild === 'function') opts.rebuild(); };
         const panel = h('div', { class: 'pg-gs', role: 'group', 'aria-label': 'Graph settings' }, [
             section('filters', 'Filters', [
@@ -952,25 +992,12 @@
                 sliderRow('Link distance', 'linkDistance', 20, 300, 5, reheat),
             ]),
             h('div', { class: 'pg-gs-foot' }, [button('Restore defaults', 'pg-link-btn', function () {
-                Object.keys(SETTING_DEFAULTS).forEach(function (key) { if (key !== 'autorun') S[key] = SETTING_DEFAULTS[key]; });
+                Object.keys(SETTING_DEFAULTS).forEach(function (key) { if (key !== 'autorun' && key !== 'mode3d') S[key] = SETTING_DEFAULTS[key]; });
                 saveSettings();
                 rebuild();
             })]),
         ]);
-        const gear = button('', 'pg-icon-btn pg-graph-ctl pg-gs-gear', null, 'settings');
-        gear.setAttribute('aria-label', 'Graph settings');
-        gear.title = 'Graph settings';
-        const setPanel = function (open) {
-            memo.panel = !!open;
-            panel.hidden = !open;
-            gear.classList.toggle('is-active', !!open);
-            gear.setAttribute('aria-expanded', open ? 'true' : 'false');
-        };
-        gear.addEventListener('click', function () { setPanel(panel.hidden); });
-        panel.addEventListener('keydown', function (event) {
-            if (event.key === 'Escape') { event.stopPropagation(); setPanel(false); gear.focus(); }
-        });
-        setPanel(!!memo.panel);
+        const gear = gsGear(memo, panel);
 
         // Autorun: the opt-in for a live layout. Off (the default) the graph is laid out once and stands still.
         const autorunInput = h('input', { type: 'checkbox' });
@@ -998,7 +1025,7 @@
         const stage = h('div', { class: 'pg-graph-stage' + (big ? ' is-big' : '') }, [
             paintCanvas,
             svg,
-            h('div', { class: 'pg-graph-controls' }, [autorun, gear]),
+            h('div', { class: 'pg-graph-controls' }, [modeButton(opts), autorun, gear]),
             panel,
             h('div', { class: 'pg-graph-zoom', role: 'group', 'aria-label': 'Zoom' }, [
                 zoomButton('plus', 'Zoom in', function () { zoomAt(1.3, width / 2, height / 2); }),
@@ -1051,6 +1078,657 @@
                 return hits.length;
             },
             // Select and centre the next search hit; returns its position (1-based) or 0.
+            next: function () {
+                if (!hits.length) return 0;
+                hitIndex = (hitIndex + 1) % hits.length;
+                select(hits[hitIndex], true);
+                return hitIndex + 1;
+            },
+        };
+    }
+
+    // ---- 3D view. The same graph, drawn on a canvas through a perspective camera (no library): drag to
+    // rotate, scroll to zoom, shift-drag to pan, drag a node to move it, click to select. The layout is the
+    // force simulation again, in three dimensions; positions are kept in memo.pos3, the camera in memo.cam3,
+    // so a refresh or a switch back and forth does not lose either. Returns the handle renderGraphCanvas does.
+    function createSimulation3D(bodies, links, settings) {
+        const count = new Map();
+        links.forEach(function (l) {
+            count.set(l.source, (count.get(l.source) || 0) + 1);
+            count.set(l.target, (count.get(l.target) || 0) + 1);
+        });
+        links.forEach(function (l) {
+            const s = count.get(l.source); const t = count.get(l.target);
+            l.bias = s / (s + t);
+            l.strength = 1 / Math.min(s, t);
+        });
+        const sim = { alpha: 1, alphaTarget: 0, alphaMin: 0.002, alphaDecay: 1 - Math.pow(0.002, 1 / 300), velocityDecay: 0.42 };
+        const n = bodies.length;
+        const push = function (a, b, k, scale) {
+            let dx = b.x - a.x; let dy = b.y - a.y; let dz = b.z - a.z;
+            let l = dx * dx + dy * dy + dz * dz;
+            if (!l) { dx = jiggle(); dy = jiggle(); dz = jiggle(); l = dx * dx + dy * dy + dz * dz; }
+            if (l < 1) l = Math.sqrt(l);
+            const w = k * scale / l;
+            a.vx += dx * w; a.vy += dy * w; a.vz += dz * w;
+        };
+        sim.tick = function () {
+            sim.alpha += (sim.alphaTarget - sim.alpha) * sim.alphaDecay;
+            const alpha = sim.alpha;
+            const linkK = settings.linkForce;
+            const dist = settings.linkDistance;
+            if (linkK > 0) {
+                for (let i = 0; i < links.length; i += 1) {
+                    const l = links[i]; const s = l.source; const t = l.target;
+                    let x = t.x + t.vx - s.x - s.vx || jiggle();
+                    let y = t.y + t.vy - s.y - s.vy || jiggle();
+                    let z = t.z + t.vz - s.z - s.vz || jiggle();
+                    let d = Math.sqrt(x * x + y * y + z * z);
+                    d = (d - dist) / d * alpha * l.strength * linkK;
+                    x *= d; y *= d; z *= d;
+                    t.vx -= x * l.bias; t.vy -= y * l.bias; t.vz -= z * l.bias;
+                    s.vx += x * (1 - l.bias); s.vy += y * (1 - l.bias); s.vz += z * (1 - l.bias);
+                }
+            }
+            const k = -settings.repel * 6 * alpha;
+            if (k && n > 1) {
+                if (n <= 400) {
+                    for (let i = 0; i < n; i += 1) for (let j = i + 1; j < n; j += 1) { push(bodies[i], bodies[j], k, 1); push(bodies[j], bodies[i], k, 1); }
+                } else {   // large: each body is pushed by a random sample of the others (scaled up to stand for all)
+                    const m = 48; const scale = (n - 1) / m;
+                    for (let i = 0; i < n; i += 1) for (let c = 0; c < m; c += 1) {
+                        const j = Math.floor(Math.random() * n);
+                        if (j !== i) push(bodies[i], bodies[j], k, scale);
+                    }
+                }
+            }
+            const c = settings.center * 0.1 * alpha;
+            const keep = 1 - sim.velocityDecay;
+            for (let i = 0; i < n; i += 1) {
+                const b = bodies[i];
+                if (b.fx != null) { b.x = b.fx; b.y = b.fy; b.z = b.fz; b.vx = 0; b.vy = 0; b.vz = 0; continue; }
+                b.vx = (b.vx - b.x * c) * keep; b.vy = (b.vy - b.y * c) * keep; b.vz = (b.vz - b.z * c) * keep;
+                b.x += b.vx; b.y += b.vy; b.z += b.vz;
+            }
+        };
+        sim.settle = function (maxTicks) {
+            const cap = n > 400 ? Math.min(maxTicks || 300, 160) : Math.max(40, Math.min(maxTicks || 300, Math.floor(6e7 / Math.max(1, n * n))));
+            for (let i = 0; i < cap && sim.alpha > sim.alphaMin; i += 1) sim.tick();
+        };
+        return sim;
+    }
+
+    function renderGraph3D(host, data, opts) {
+        if (host._pgResize) { host._pgResize.disconnect(); host._pgResize = null; }
+        if (host._pgStop) { host._pgStop(); host._pgStop = null; }
+        clear(host);
+        const S = SETTINGS;
+        const memo = opts.memo || { pos: {}, selected: null };
+        memo.pos3 = memo.pos3 || {};
+        const allNodes = data.nodes || [];
+        const allEdges = (data.edges || []).filter(function (e) { return e.src !== e.dst; });
+        const present = {};
+        allNodes.forEach(function (node) { present[node.key] = true; });
+        const linked = {};
+        allEdges.forEach(function (e) { if (present[e.src] && present[e.dst]) { linked[e.src] = true; linked[e.dst] = true; } });
+        const nodes = S.orphans || !Object.keys(linked).length ? allNodes : allNodes.filter(function (node) { return linked[node.key]; });
+        const hiddenOrphans = allNodes.length - nodes.length;
+        const labels = Object.keys((data.stats && data.stats.labels) || {}).sort();
+        allNodes.forEach(function (node) { if (labels.indexOf(node.label) < 0) labels.push(node.label); });
+        const byKey = {};
+        nodes.forEach(function (node) { byKey[node.key] = node; });
+        const edges = allEdges.filter(function (e) { return byKey[e.src] && byKey[e.dst]; });
+        const degree = {};
+        const neighbours = {};
+        const incident = {};
+        edges.forEach(function (e) {
+            degree[e.src] = (degree[e.src] || 0) + 1; degree[e.dst] = (degree[e.dst] || 0) + 1;
+            (neighbours[e.src] = neighbours[e.src] || {})[e.dst] = true;
+            (neighbours[e.dst] = neighbours[e.dst] || {})[e.src] = true;
+            (incident[e.src] = incident[e.src] || []).push(e);
+            (incident[e.dst] = incident[e.dst] || []).push(e);
+        });
+        // A graph that is only partly shown knows each node's real number of relationships.
+        nodes.forEach(function (node) { if (node.degree > (degree[node.key] || 0)) degree[node.key] = node.degree; });
+        const radius = function (key) { return nodeRadius(degree[key]) * S.nodeSize; };
+
+        // ---- bodies: a node drawn before keeps its place; a new one starts beside a placed neighbour, else on a sphere.
+        const ranked = nodes.slice().sort(function (a, b) { return (degree[b.key] || 0) - (degree[a.key] || 0); });
+        const body = {};
+        let warm = 0;
+        ranked.forEach(function (node) {
+            const p = memo.pos3[node.key];
+            const ok = !!p && isFinite(p.x) && isFinite(p.y) && isFinite(p.z);
+            if (ok) warm += 1;
+            body[node.key] = { key: node.key, x: ok ? p.x : NaN, y: ok ? p.y : NaN, z: ok ? p.z : NaN, vx: 0, vy: 0, vz: 0, fx: null, fy: null, fz: null };
+            memo.pos3[node.key] = body[node.key];
+        });
+        const seed = function (all) {
+            let index = 0;
+            const spread = 30 + Math.cbrt(ranked.length) * 26;
+            ranked.forEach(function (node) {
+                const b = body[node.key];
+                if (!all && isFinite(b.x)) return;
+                b.vx = 0; b.vy = 0; b.vz = 0;
+                const near = all ? null : Object.keys(neighbours[node.key] || {})
+                    .map(function (key) { return body[key]; }).filter(function (o) { return o && isFinite(o.x); })[0];
+                // a point on a sphere (golden spiral), so the start has volume from the first frame
+                const u = 1 - 2 * ((index + 0.5) / Math.max(1, ranked.length));
+                const phi = index * Math.PI * (3 - Math.sqrt(5));
+                const ring = Math.sqrt(Math.max(0, 1 - u * u));
+                index += 1;
+                if (near) {
+                    const a = seeded(node.key + '#a') * Math.PI * 2; const c = seeded(node.key + '#c') * 2 - 1;
+                    const r = Math.sqrt(Math.max(0, 1 - c * c));
+                    b.x = near.x + Math.cos(a) * r * 24; b.y = near.y + c * 24; b.z = near.z + Math.sin(a) * r * 24;
+                    return;
+                }
+                b.x = Math.cos(phi) * ring * spread; b.y = u * spread; b.z = Math.sin(phi) * ring * spread;
+            });
+        };
+        seed(false);
+        const sim = createSimulation3D(ranked.map(function (node) { return body[node.key]; }),
+            edges.map(function (e) { return { source: body[e.src], target: body[e.dst] }; }), S);
+        sim.alpha = warm === nodes.length ? 0 : (warm / nodes.length > 0.6 ? 0.3 : 1);
+        if (!S.autorun) sim.settle(300);
+
+        // ---- canvas, theme colours
+        let width = Math.max(320, host.clientWidth || 800);
+        const top = host.getBoundingClientRect().top;
+        const room = window.innerHeight - (top > 0 ? top : 220) - 70;
+        const height = Math.round(Math.max(380, Math.min(900, room > 0 ? room : width * 0.62)));
+        const canvas = h('canvas', { class: 'pg-graph-3d', tabindex: '0', role: 'img',
+            'aria-label': '3D knowledge graph with ' + nodes.length + ' nodes and ' + edges.length + ' relationships. Drag to rotate, scroll to zoom, arrow keys rotate, plus and minus zoom.' });
+        const ctx = canvas.getContext('2d');
+        const css = getComputedStyle(host);
+        const themed = function (name, fallback) { return (css.getPropertyValue(name) || '').trim() || fallback; };
+        const colors = {
+            field: themed('--pg-graph-field', '#1e1e1e'), text: themed('--pg-graph-text', '#dcddde'),
+            node: themed('--pg-graph-node', '#9a9a9a'), accent: themed('--pg-graph-accent', '#a882ff'),
+            line: themed('--pg-graph-line', 'rgba(220,221,222,0.17)'),
+        };
+        let dpr = 1;
+        const sizeCanvas = function () {
+            dpr = Math.min(2, window.devicePixelRatio || 1);
+            canvas.width = Math.round(width * dpr); canvas.height = Math.round(height * dpr);
+            canvas.style.height = height + 'px';
+        };
+        sizeCanvas();
+
+        // ---- camera: orbit around `target` at distance `dist`; `goal` is where it is easing to
+        const cam = memo.cam3 || (memo.cam3 = { yaw: 0.55, pitch: 0.38, dist: 400, tx: 0, ty: 0, tz: 0, fitted: false });
+        let goal = null;
+        let userView = !!cam.fitted && warm === nodes.length;   // a view the user already chose is not re-fitted
+        let fitDist = cam.dist;
+        const extent = function () {   // bounding sphere of the layout
+            let cx = 0; let cy = 0; let cz = 0;
+            nodes.forEach(function (node) { const b = body[node.key]; cx += b.x; cy += b.y; cz += b.z; });
+            cx /= nodes.length; cy /= nodes.length; cz /= nodes.length;
+            let r = 10;
+            nodes.forEach(function (node) {
+                const b = body[node.key];
+                r = Math.max(r, Math.sqrt((b.x - cx) * (b.x - cx) + (b.y - cy) * (b.y - cy) + (b.z - cz) * (b.z - cz)) + radius(node.key));
+            });
+            return { x: cx, y: cy, z: cz, r: r };
+        };
+        const fit = function (smooth) {
+            const e = extent();
+            fitDist = e.r * 3.2;
+            goal = { x: e.x, y: e.y, z: e.z, dist: fitDist, minDist: e.r * 0.4, maxDist: e.r * 14 };
+            if (!smooth) { cam.tx = e.x; cam.ty = e.y; cam.tz = e.z; cam.dist = fitDist; goal = null; }
+            cam.minDist = goal ? goal.minDist : e.r * 0.4; cam.maxDist = goal ? goal.maxDist : e.r * 14;
+            cam.fitted = true;
+            userView = false;
+            request();
+        };
+
+        // ---- projection
+        const proj = {};
+        nodes.forEach(function (node) { proj[node.key] = { x: 0, y: 0, k: 1, d: 1, r: 1 }; });
+        let focalPx = 1;
+        let rot = null;
+        const project = function () {
+            rot = { cy: Math.cos(cam.yaw), sy: Math.sin(cam.yaw), cp: Math.cos(cam.pitch), sp: Math.sin(cam.pitch) };
+            focalPx = Math.min(width, height) * 1.2;
+            nodes.forEach(function (node) {
+                const b = body[node.key]; const p = proj[node.key];
+                const x = b.x - cam.tx; const y = b.y - cam.ty; const z = b.z - cam.tz;
+                const x1 = x * rot.cy + z * rot.sy; const z1 = -x * rot.sy + z * rot.cy;
+                const y2 = y * rot.cp - z1 * rot.sp; const z2 = y * rot.sp + z1 * rot.cp;
+                p.d = Math.max(1, cam.dist + z2);
+                p.k = focalPx / p.d;
+                p.x = width / 2 + x1 * p.k; p.y = height / 2 + y2 * p.k;
+                p.r = Math.max(1.5, radius(node.key) * p.k * 0.85);
+            });
+        };
+
+        // ---- highlight state: hover, selection, legend type, search hits (same rules as the flat view)
+        let hoverKey = null; let selectedKey = null; let typeLabel = null; let hits = []; let hitIndex = -1; let searching = false;
+        const emphasis = function (key) {
+            const focus = hoverKey || selectedKey;
+            if (focus) return key === focus || (neighbours[focus] || {})[key] ? 1 : 0.16;
+            if (searching) return hits.indexOf(key) >= 0 ? 1 : 0.16;
+            if (typeLabel) return byKey[key].label === typeLabel ? 1 : 0.14;
+            return 1;
+        };
+        const hexToRgb = function (hex) {
+            const m = /^#?([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(hex || '');
+            if (!m) return [154, 154, 154];
+            let v = m[1]; if (v.length === 3) v = v.replace(/./g, '$&$&');
+            return [parseInt(v.slice(0, 2), 16), parseInt(v.slice(2, 4), 16), parseInt(v.slice(4, 6), 16)];
+        };
+        const rgba = function (hex, a) { const c = hexToRgb(hex); return 'rgba(' + c[0] + ',' + c[1] + ',' + c[2] + ',' + Math.max(0, Math.min(1, a)).toFixed(3) + ')'; };
+        const shade = function (hex, f) { const c = hexToRgb(hex); return 'rgb(' + c.map(function (v) { return Math.max(0, Math.min(255, Math.round(v * f))); }).join(',') + ')'; };
+
+        // ---- drawing
+        // A shaded ball is drawn once per colour into a small sprite and then scaled, which is far cheaper than a
+        // gradient per node and per frame.
+        const sprites = {};
+        const sprite = function (fill) {
+            if (sprites[fill]) return sprites[fill];
+            const size = 64; const cv = document.createElement('canvas');
+            cv.width = size; cv.height = size;
+            const g = cv.getContext('2d');
+            const grad = g.createRadialGradient(size * 0.36, size * 0.34, size * 0.04, size / 2, size / 2, size / 2);
+            grad.addColorStop(0, shade(fill, 1.35)); grad.addColorStop(0.55, fill); grad.addColorStop(1, shade(fill, 0.55));
+            g.fillStyle = grad; g.beginPath(); g.arc(size / 2, size / 2, size / 2 - 0.5, 0, Math.PI * 2); g.fill();
+            sprites[fill] = cv;
+            return cv;
+        };
+        const draw = function () {
+            project();
+            const e0 = fitDist / 3.2;   // the layout's radius
+            const near = cam.dist - e0; const span = Math.max(1, e0 * 2);
+            const depthFade = function (d) { return Math.max(0.3, Math.min(1, 1.15 - (d - near) / span * 0.75)); };
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            ctx.fillStyle = colors.field;
+            ctx.fillRect(0, 0, width, height);
+            const focus = hoverKey || selectedKey;
+            const focusEdges = focus ? (incident[focus] || []) : [];
+            ctx.lineCap = 'round';
+            // edges, far ones first; the ones touching the focus are drawn on top in the accent colour
+            const lineW = S.linkWidth;
+            const sorted = edges.map(function (e) { return { e: e, d: (proj[e.src].d + proj[e.dst].d) / 2 }; })
+                .sort(function (a, b) { return b.d - a.d; });
+            const strokeEdge = function (e, hot) {
+                const a = proj[e.src]; const b = proj[e.dst];
+                const f = depthFade((a.d + b.d) / 2) * Math.min(emphasis(e.src), emphasis(e.dst));
+                const base = hot ? 0.95 : 0.42 * f / (hot ? 1 : 1);
+                ctx.strokeStyle = hot ? rgba(colors.accent, 0.95 * Math.max(0.5, depthFade((a.d + b.d) / 2))) : rgba('#dcddde', (focus || searching || typeLabel) ? base * 0.9 : base * 0.55);
+                ctx.lineWidth = Math.max(0.5, lineW * (hot ? 1.8 : 1) * Math.min(2.2, 0.5 + (a.k + b.k) / 2 / (focalPx / fitDist)));
+                const dx = b.x - a.x; const dy = b.y - a.y; const len = Math.sqrt(dx * dx + dy * dy) || 1;
+                const ux = dx / len; const uy = dy / len;
+                const sx = a.x + ux * a.r; const sy = a.y + uy * a.r;
+                const tipPad = b.r + (S.arrows ? 1.5 : 0);
+                const ex = b.x - ux * tipPad; const ey = b.y - uy * tipPad;
+                if (len <= a.r + tipPad) return;
+                ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(ex, ey); ctx.stroke();
+                if (S.arrows) {
+                    const size = Math.max(4, 6 * Math.min(1.6, (a.k + b.k) / 2 / (focalPx / fitDist)));
+                    ctx.fillStyle = ctx.strokeStyle;
+                    ctx.beginPath(); ctx.moveTo(ex, ey);
+                    ctx.lineTo(ex - ux * size - uy * size * 0.5, ey - uy * size + ux * size * 0.5);
+                    ctx.lineTo(ex - ux * size + uy * size * 0.5, ey - uy * size - ux * size * 0.5);
+                    ctx.closePath(); ctx.fill();
+                }
+            };
+            if (S.arrows || edges.length < 150) {
+                sorted.forEach(function (rec) { if (focusEdges.indexOf(rec.e) < 0) strokeEdge(rec.e, false); });
+            } else {   // many edges: one path per alpha level instead of one stroke per edge
+                const buckets = {};
+                const dim = (focus || searching || typeLabel) ? 0.9 : 0.55;
+                const scaleW = lineW * Math.min(2.2, 0.5 + 1);
+                sorted.forEach(function (rec) {
+                    const e = rec.e;
+                    if (focusEdges.indexOf(e) >= 0) return;
+                    const a = proj[e.src]; const b = proj[e.dst];
+                    const f = depthFade(rec.d) * Math.min(emphasis(e.src), emphasis(e.dst));
+                    const level = Math.max(1, Math.round(0.42 * f * dim * 12));
+                    (buckets[level] = buckets[level] || []).push(a, b);
+                });
+                ctx.lineWidth = Math.max(0.5, scaleW * 0.8);
+                Object.keys(buckets).forEach(function (level) {
+                    const list = buckets[level];
+                    ctx.strokeStyle = rgba('#dcddde', level / 12);
+                    ctx.beginPath();
+                    for (let i = 0; i < list.length; i += 2) { ctx.moveTo(list[i].x, list[i].y); ctx.lineTo(list[i + 1].x, list[i + 1].y); }
+                    ctx.stroke();
+                });
+            }
+            focusEdges.forEach(function (e) { strokeEdge(e, true); });
+
+            // nodes, far to near, so a near one covers a far one
+            const order = nodes.slice().sort(function (a, b) { return proj[b.key].d - proj[a.key].d; });
+            const zoom = fitDist / Math.max(1, cam.dist);
+            const textFade = Math.max(0, Math.min(1, Math.log2(zoom) - S.textFade + 0.5));
+            ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+            ctx.font = '11.5px ' + (themed('--font-sans', '') || 'system-ui, sans-serif');
+            const labelsToDraw = [];
+            order.forEach(function (node) {
+                const key = node.key; const p = proj[key];
+                if (p.x < -40 || p.x > width + 40 || p.y < -40 || p.y > height + 40) return;
+                const em = emphasis(key);
+                const f = depthFade(p.d);
+                const base = S.colorGroups ? graphColor(node.label, labels) : colors.node;
+                const isFocus = key === focus;
+                const fill = isFocus ? colors.accent : base;
+                ctx.globalAlpha = Math.max(0.1, em * (0.55 + 0.45 * f));
+                if (p.r > 2.5) ctx.drawImage(sprite(fill), p.x - p.r, p.y - p.r, p.r * 2, p.r * 2);
+                else { ctx.fillStyle = fill; ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2); ctx.fill(); }
+                if (key === selectedKey || (searching && hits.indexOf(key) >= 0)) {
+                    ctx.strokeStyle = colors.accent; ctx.lineWidth = 2.2;
+                    ctx.beginPath(); ctx.arc(p.x, p.y, p.r + 1.5, 0, Math.PI * 2); ctx.stroke();
+                }
+                ctx.globalAlpha = 1;
+                const lit = isFocus || key === selectedKey || (focus && (neighbours[focus] || {})[key]) || (searching && hits.indexOf(key) >= 0) || (typeLabel && node.label === typeLabel);
+                const o = lit ? 1 : textFade * f * em;
+                if (o > 0.04) labelsToDraw.push({ node: node, p: p, o: o, strong: isFocus || key === selectedKey });
+            });
+            labelsToDraw.forEach(function (item) {
+                const text = String(item.node.name || item.node.key).slice(0, 32);
+                const y = item.p.y + item.p.r + 3;
+                ctx.globalAlpha = Math.min(1, item.o);
+                ctx.lineWidth = 3; ctx.lineJoin = 'round'; ctx.strokeStyle = colors.field;
+                ctx.strokeText(text, item.p.x, y);
+                ctx.fillStyle = item.strong ? '#fff' : colors.text;
+                ctx.fillText(text, item.p.x, y);
+            });
+            ctx.globalAlpha = 1;
+            // relationship names of the focused node (a hub with very many shows them only once selected)
+            if (focus && (focus === selectedKey || focusEdges.length <= 14)) {
+                ctx.font = '10px ' + (themed('--font-mono', '') || 'monospace');
+                focusEdges.forEach(function (e) {
+                    const a = proj[e.src]; const b = proj[e.dst];
+                    const t = e.src === focus ? 0.62 : 0.38;
+                    const text = e.rel.replace(/_/g, ' ').toLowerCase();
+                    ctx.lineWidth = 3; ctx.strokeStyle = colors.field; ctx.fillStyle = colors.accent;
+                    ctx.textBaseline = 'bottom';
+                    ctx.strokeText(text, a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t - 2);
+                    ctx.fillText(text, a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t - 2);
+                });
+            }
+            // a small axis gizmo so the orientation is readable after rotating
+            const gx = 34; const gy = height - 34; const gl = 18;
+            [['x', [1, 0, 0], '#fb7185'], ['y', [0, 1, 0], '#34d399'], ['z', [0, 0, 1], '#60a5fa']].forEach(function (axis) {
+                const v = axis[1];
+                const x1 = v[0] * rot.cy + v[2] * rot.sy; const z1 = -v[0] * rot.sy + v[2] * rot.cy;
+                const y2 = v[1] * rot.cp - z1 * rot.sp;
+                ctx.strokeStyle = axis[2]; ctx.fillStyle = axis[2]; ctx.lineWidth = 1.6; ctx.globalAlpha = 0.85;
+                ctx.beginPath(); ctx.moveTo(gx, gy); ctx.lineTo(gx + x1 * gl, gy + y2 * gl); ctx.stroke();
+                ctx.font = '9px monospace'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+                ctx.fillText(axis[0], gx + x1 * (gl + 7), gy + y2 * (gl + 7));
+            });
+            ctx.globalAlpha = 1;
+        };
+
+        // ---- the loop: runs only while something moves (spin, an easing camera, a live simulation, a drag)
+        let frame = 0; let last = 0; let oneShot = false; let gesture = null;
+        const spinning = function () { return S.spin && !gesture && !hoverKey && !selectedKey; };
+        const live = function () { return (S.autorun || oneShot) && (sim.alpha > sim.alphaMin || sim.alphaTarget > 0); };
+        const step = function (now) {
+            frame = 0;
+            if (!host.isConnected) return;
+            const dt = Math.min(64, last ? now - last : 16);
+            last = now;
+            if (spinning()) cam.yaw += dt * 0.00022;
+            if (live()) { sim.tick(); if (!userView) { const e = extent(); goal = { x: e.x, y: e.y, z: e.z, dist: e.r * 3.2 }; fitDist = e.r * 3.2; cam.minDist = e.r * 0.4; cam.maxDist = e.r * 14; } }
+            else if (oneShot) oneShot = false;
+            if (goal) {
+                const k = 1 - Math.pow(0.001, dt / 600);
+                cam.tx += (goal.x - cam.tx) * k; cam.ty += (goal.y - cam.ty) * k; cam.tz += (goal.z - cam.tz) * k; cam.dist += (goal.dist - cam.dist) * k;
+                if (Math.abs(goal.dist - cam.dist) < 0.5 && Math.abs(goal.x - cam.tx) + Math.abs(goal.y - cam.ty) + Math.abs(goal.z - cam.tz) < 0.5 && !live()) goal = null;
+            }
+            draw();
+            if (spinning() || goal || live() || (gesture && gesture.moved)) frame = requestAnimationFrame(step);
+            else last = 0;
+        };
+        const request = function () { if (!frame && host.isConnected) frame = requestAnimationFrame(step); };
+        host._pgStop = function () { if (frame) cancelAnimationFrame(frame); frame = 0; last = 0; };
+
+        const select = function (key, center) {
+            selectedKey = key && byKey[key] ? key : null;
+            memo.selected = selectedKey;
+            if (selectedKey && center) {
+                const b = body[selectedKey];
+                userView = true;
+                goal = { x: b.x, y: b.y, z: b.z, dist: Math.max(cam.minDist || 10, Math.min(cam.dist, fitDist * 0.7)) };
+            }
+            request();
+            opts.onSelect(selectedKey ? byKey[selectedKey] : null);
+        };
+
+        // ---- pointer input
+        const pick = function (x, y) {
+            let best = null; let bestD = Infinity;
+            nodes.forEach(function (node) {
+                const p = proj[node.key];
+                const dx = x - p.x; const dy = y - p.y;
+                if (dx * dx + dy * dy <= (p.r + 4) * (p.r + 4) && p.d < bestD) { best = node.key; bestD = p.d; }
+            });
+            return best;
+        };
+        const local = function (event) {
+            const r = canvas.getBoundingClientRect();
+            return { x: (event.clientX - r.left) * (width / (r.width || width)), y: (event.clientY - r.top) * (height / (r.height || height)) };
+        };
+        // a screen movement at depth d, as a movement in the layout
+        const unrotate = function (sx, sy) {
+            const y = sy * rot.cp; const z1 = -sy * rot.sp;
+            return { x: sx * rot.cy - z1 * rot.sy, y: y, z: sx * rot.sy + z1 * rot.cy };
+        };
+        const zoomBy = function (factor) {
+            cam.dist = Math.max(cam.minDist || 10, Math.min(cam.maxDist || 5000, cam.dist * factor));
+            goal = null; userView = true; request();
+        };
+        canvas.addEventListener('wheel', function (event) {
+            event.preventDefault();
+            zoomBy(event.deltaY < 0 ? 1 / 1.12 : 1.12);
+        }, { passive: false });
+        canvas.addEventListener('pointerdown', function (event) {
+            if (event.button !== 0 && event.button !== 2) return;
+            const c = local(event);
+            const key = event.button === 0 ? pick(c.x, c.y) : null;
+            gesture = { id: event.pointerId, key: key, x: event.clientX, y: event.clientY, lx: event.clientX, ly: event.clientY,
+                yaw: cam.yaw, pitch: cam.pitch, moved: false, pan: event.shiftKey || event.button === 2 };
+            try { canvas.setPointerCapture(event.pointerId); } catch (err) { /* ignore */ }
+            canvas.focus({ preventScroll: true });
+        });
+        canvas.addEventListener('contextmenu', function (event) { event.preventDefault(); });
+        canvas.addEventListener('pointermove', function (event) {
+            if (!gesture) {
+                const c = local(event);
+                const key = pick(c.x, c.y);
+                if (key !== hoverKey) { hoverKey = key; canvas.style.cursor = key ? 'pointer' : ''; request(); }
+                return;
+            }
+            if (event.pointerId !== gesture.id) return;
+            if (!gesture.moved && Math.abs(event.clientX - gesture.x) + Math.abs(event.clientY - gesture.y) < 4) return;
+            if (!gesture.moved) {
+                gesture.moved = true;
+                canvas.classList.add('is-dragging');
+                userView = true; goal = null;
+                if (gesture.key && S.autorun) { gesture.live = true; sim.alphaTarget = 0.3; }
+            }
+            const dx = event.clientX - gesture.lx; const dy = event.clientY - gesture.ly;
+            gesture.lx = event.clientX; gesture.ly = event.clientY;
+            if (gesture.key) {
+                const p = proj[gesture.key]; const b = body[gesture.key];
+                const move = unrotate(dx / p.k, dy / p.k);
+                b.x += move.x; b.y += move.y; b.z += move.z;
+                if (gesture.live) { b.fx = b.x; b.fy = b.y; b.fz = b.z; }
+            } else if (gesture.pan) {
+                const move = unrotate(-dx / (focalPx / cam.dist), -dy / (focalPx / cam.dist));
+                cam.tx += move.x; cam.ty += move.y; cam.tz += move.z;
+            } else {
+                cam.yaw -= dx * 0.008;
+                cam.pitch = Math.max(-1.5, Math.min(1.5, cam.pitch + dy * 0.008));
+            }
+            request();
+        });
+        const endGesture = function (event) {
+            if (!gesture || event.pointerId !== gesture.id) return;
+            const done = gesture;
+            gesture = null;
+            canvas.classList.remove('is-dragging');
+            if (done.live) { const b = body[done.key]; b.fx = null; b.fy = null; b.fz = null; sim.alphaTarget = 0; }
+            try { canvas.releasePointerCapture(event.pointerId); } catch (err) { /* ignore */ }
+            if (event.type === 'pointerup' && !done.moved) {
+                if (done.key) select(done.key, false);
+                else if (selectedKey) select(null, false);
+            }
+            request();
+        };
+        canvas.addEventListener('pointerup', endGesture);
+        canvas.addEventListener('pointercancel', endGesture);
+        canvas.addEventListener('pointerleave', function () { if (!gesture && hoverKey) { hoverKey = null; canvas.style.cursor = ''; request(); } });
+        canvas.addEventListener('dblclick', function (event) {
+            const c = local(event);
+            if (pick(c.x, c.y)) return;
+            fit(true);
+        });
+        canvas.addEventListener('keydown', function (event) {
+            const turn = 0.12;
+            if (event.key === 'Escape' && selectedKey) { event.stopPropagation(); select(null, false); }
+            else if (event.key === '+' || event.key === '=') zoomBy(1 / 1.25);
+            else if (event.key === '-') zoomBy(1.25);
+            else if (event.key === 'ArrowLeft') cam.yaw += turn;
+            else if (event.key === 'ArrowRight') cam.yaw -= turn;
+            else if (event.key === 'ArrowUp') cam.pitch = Math.min(1.5, cam.pitch + turn);
+            else if (event.key === 'ArrowDown') cam.pitch = Math.max(-1.5, cam.pitch - turn);
+            else return;
+            event.preventDefault();
+            userView = true; request();
+        });
+
+        // ---- overlay controls: 2D/3D, rotate, autorun, settings (gear), zoom
+        const rebuild = function () { if (typeof opts.rebuild === 'function') opts.rebuild(); };
+        const restyle = function () { request(); };
+        const reheat = function () {
+            sim.alpha = Math.max(sim.alpha, 0.35);
+            if (S.autorun || oneShot) { request(); return; }
+            sim.settle(300);
+            if (!userView) fit(false);
+            request();
+        };
+        const animate = function () {
+            seed(true);
+            sim.alpha = 1; sim.alphaTarget = 0;
+            oneShot = !S.autorun;
+            userView = false;
+            fit(false);
+            request();
+        };
+        const panel = h('div', { class: 'pg-gs', role: 'group', 'aria-label': 'Graph settings' }, [
+            gsSection('filters', 'Filters', [
+                gsSwitchRow('Orphans' + (hiddenOrphans ? ' (' + hiddenOrphans + ' hidden)' : ''), 'orphans', 'Show nodes without any relationship', rebuild),
+            ]),
+            gsSection('display', 'Display', [
+                gsSwitchRow('Arrows', 'arrows', 'Show which way each relationship points', restyle),
+                gsSwitchRow('Colour by type', 'colorGroups', 'Colour nodes by their type, as in the legend below', restyle),
+                gsSliderRow('Text fade threshold', 'textFade', -3, 3, 0.1, restyle),
+                gsSliderRow('Node size', 'nodeSize', 0.4, 3, 0.1, restyle),
+                gsSliderRow('Link thickness', 'linkWidth', 0.3, 4, 0.1, restyle),
+                button('Animate', 'pg-btn pg-btn-sm pg-gs-animate', animate, 'play'),
+            ]),
+            gsSection('forces', 'Forces', [
+                gsSliderRow('Center force', 'center', 0, 1, 0.01, reheat),
+                gsSliderRow('Repel force', 'repel', 0, 20, 0.5, reheat),
+                gsSliderRow('Link force', 'linkForce', 0, 1, 0.01, reheat),
+                gsSliderRow('Link distance', 'linkDistance', 20, 300, 5, reheat),
+            ]),
+            h('div', { class: 'pg-gs-foot' }, [button('Restore defaults', 'pg-link-btn', function () {
+                Object.keys(SETTING_DEFAULTS).forEach(function (key) { if (key !== 'autorun' && key !== 'mode3d') S[key] = SETTING_DEFAULTS[key]; });
+                saveSettings();
+                rebuild();
+            })]),
+        ]);
+        const gear = gsGear(memo, panel);
+        const check = function (label, title, key, onChange) {
+            const input = h('input', { type: 'checkbox' });
+            input.checked = !!S[key];
+            input.addEventListener('change', function () { S[key] = input.checked; saveSettings(); onChange(); });
+            return h('label', { class: 'pg-graph-ctl pg-graph-autorun', title: title }, [input, h('span', { text: label })]);
+        };
+        const spinControl = check('Rotate', 'Turn the graph slowly while nothing is hovered, selected or dragged', 'spin', function () { last = 0; request(); });
+        const autorunControl = check('Autorun', 'Autorun: keep the physics running. The graph settles in motion and a dragged node pulls its neighbours along. Off: a still layout.', 'autorun', function () {
+            if (S.autorun) { sim.alpha = Math.max(sim.alpha, 0.12); request(); return; }
+            sim.alphaTarget = 0; oneShot = false;
+            if (sim.alpha > sim.alphaMin) { sim.settle(300); if (!userView) fit(false); }
+            request();
+        });
+        const zoomButton = function (name, label, onClick) {
+            const btn = button('', 'pg-icon-btn pg-graph-zoom-btn', onClick, name);
+            btn.setAttribute('aria-label', label);
+            btn.title = label;
+            return btn;
+        };
+        const stage = h('div', { class: 'pg-graph-stage' }, [
+            canvas,
+            h('div', { class: 'pg-graph-controls' }, [modeButton(opts), spinControl, autorunControl, gear]),
+            panel,
+            h('div', { class: 'pg-graph-zoom', role: 'group', 'aria-label': 'Zoom' }, [
+                zoomButton('plus', 'Zoom in', function () { zoomBy(1 / 1.3); }),
+                zoomButton('minus', 'Zoom out', function () { zoomBy(1.3); }),
+                zoomButton('fit', 'Fit the graph (double-click)', function () { fit(true); }),
+            ]),
+        ]);
+        host.appendChild(stage);
+        if (window.ResizeObserver) {
+            host._pgResize = new ResizeObserver(function () {
+                if (!host.isConnected || !host.clientWidth) return;
+                const next = Math.max(320, host.clientWidth);
+                if (Math.abs(next - width) < 4) return;
+                width = next; sizeCanvas(); request();
+            });
+            host._pgResize.observe(host);
+        }
+
+        // ---- legend (click a type to highlight it)
+        const counts = (data.stats && data.stats.labels) || {};
+        const shown = {};
+        nodes.forEach(function (node) { shown[node.label] = (shown[node.label] || 0) + 1; });
+        const legend = h('div', { class: 'pg-graph-legend' });
+        labels.filter(function (label) { return shown[label]; }).forEach(function (label) {
+            const item = h('button', { type: 'button', class: 'pg-graph-legend-item', 'aria-pressed': 'false',
+                title: 'Highlight every ' + label + ' (click again to clear)' }, [
+                h('span', { class: 'pg-graph-swatch', style: 'background:' + graphColor(label, labels) }),
+                h('span', { text: label + ' ' + (counts[label] || shown[label]) }),
+            ]);
+            item.dataset.label = label;
+            item.addEventListener('click', function () {
+                typeLabel = typeLabel === label ? null : label;
+                legend.querySelectorAll('.pg-graph-legend-item').forEach(function (other) {
+                    const on = other.dataset.label === typeLabel;
+                    other.classList.toggle('is-active', on);
+                    other.setAttribute('aria-pressed', on ? 'true' : 'false');
+                });
+                request();
+            });
+            legend.appendChild(item);
+        });
+        legend.appendChild(h('span', { class: 'pg-graph-hint', text: 'Drag to rotate · scroll to zoom · shift-drag to pan · drag a node to move it · double-click to fit' }));
+        host.appendChild(legend);
+
+        // first view: a fitted camera unless the user had chosen one
+        if (userView) { cam.minDist = cam.minDist || 10; cam.maxDist = cam.maxDist || 5000; const e = extent(); fitDist = e.r * 3.2; }
+        else fit(false);
+        if (memo.selected && byKey[memo.selected]) { selectedKey = memo.selected; opts.onSelect(byKey[selectedKey]); }
+        draw();
+        request();
+
+        return {
+            select: select,
+            fit: function () { fit(true); },
+            highlight: function (query) {
+                const q = String(query || '').trim().toLowerCase();
+                hits = !q ? [] : ranked.filter(function (node) {
+                    return (node.name || '').toLowerCase().indexOf(q) >= 0 || node.key.toLowerCase().indexOf(q) >= 0
+                        || (node.aliases || []).some(function (alias) { return String(alias).toLowerCase().indexOf(q) >= 0; });
+                }).map(function (node) { return node.key; });
+                hitIndex = -1; searching = !!q;
+                request();
+                return hits.length;
+            },
             next: function () {
                 if (!hits.length) return 0;
                 hitIndex = (hitIndex + 1) % hits.length;

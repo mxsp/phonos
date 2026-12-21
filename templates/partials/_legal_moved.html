@@ -1,8 +1,8 @@
-{# Self-contained legal, privacy, and Research-Use-Only notice for self-hosted Phonos instances. #}
+{% set hosted = request.host.lower().split(':')[0].rstrip('.') in ['app.fyreflysystems.de','preview.fyreflysystems.de'] %}
 {% set _de = (moved_lang|default('en')) == 'de' %}
 {% set _titles = {
-    'impressum': ('Betreiberhinweis (Self-Hosted)' if _de else 'Instance & Operator Notice'),
-    'privacy': ('Datenschutz & Lokale Datenhaltung' if _de else 'Privacy & Self-Hosted Data Governance'),
+    'impressum': ('Impressum' if _de else 'Legal notice and operator'),
+    'privacy': ('Datenschutzhinweise' if _de else 'Privacy notice'),
     'terms': ('Nutzungsbedingungen & Forschungshinweis (RUO)' if _de else 'Terms of Use & Research-Use-Only Disclaimer')
 } %}
 {% set _name = _titles.get(moved_to, 'Rechtlicher Hinweis' if _de else 'Legal Notice') %}
@@ -32,6 +32,9 @@
         .lang-switch a { color: var(--muted); font-weight: 600; }
         .lang-switch a.is-active { color: var(--accent); }
         footer { margin-top: 2rem; padding-top: 1rem; border-top: 1px solid var(--border); font-size: 0.82rem; color: var(--muted); }
+        address { font-style: normal; line-height: 1.65; }
+        main { overflow-wrap: anywhere; }
+        li { margin-bottom: .6rem; }
     </style>
 </head>
 <body>
@@ -41,7 +44,7 @@
                 <a href="/">&larr; {{ 'Zurück zu Phonos' if _de else 'Back to Phonos' }}</a>
                 <a href="{{ url_for('terms_of_service') }}{{ '?lang=de' if _de else '?lang=en' }}"{% if moved_to == 'terms' %} aria-current="page"{% endif %}>{{ 'Nutzungsbedingungen & RUO' if _de else 'Terms & RUO' }}</a>
                 <a href="{{ url_for('datenschutz') }}{{ '?lang=de' if _de else '?lang=en' }}"{% if moved_to == 'privacy' %} aria-current="page"{% endif %}>{{ 'Datenschutz' if _de else 'Privacy' }}</a>
-                <a href="{{ url_for('impressum') }}{{ '?lang=de' if _de else '?lang=en' }}"{% if moved_to == 'impressum' %} aria-current="page"{% endif %}>{{ 'Betreiberhinweis' if _de else 'Operator Notice' }}</a>
+                <a href="{{ url_for('impressum') }}{{ '?lang=de' if _de else '?lang=en' }}"{% if moved_to == 'impressum' %} aria-current="page"{% endif %}>{{ 'Impressum' if _de else 'Legal notice' }}</a>
                 <a href="{{ url_for('licenses') }}{{ '?lang=de' if _de else '?lang=en' }}">{{ 'Modell- & OSS-Lizenzen' if _de else 'Model & OSS Licenses' }}</a>
             </nav>
             <div class="lang-switch" aria-label="{{ 'Sprache wechseln' if _de else 'Switch language' }}">
@@ -50,9 +53,10 @@
                 <a href="{{ _self_url }}?lang=en" class="{{ '' if _de else 'is-active' }}">EN</a>
             </div>
         </div>
-        <span class="badge">{{ 'Self-Hosted Open-Source-Edition' if _de else 'Self-Hosted Open-Source Edition' }}</span>
+        <span class="badge">{{ 'FyreFly Systems GbR' if hosted else ('Eigene Installation' if _de else 'Independent installation') }}</span>
         <h1>{{ _name }}</h1>
 
+        {% if moved_to == 'terms' %}
         <div class="ruo-box">
             {% if _de %}
             <strong>NUR FÜR FORSCHUNGSZWECKE (RUO) — KEINE MEDIZINISCHE ODER KLINISCHE BERATUNG.</strong><br>
@@ -63,60 +67,63 @@
             {% endif %}
         </div>
 
+        {% endif %}
+        {% if hosted %}
+        <address>
+            <strong>FyreFly Systems GbR</strong><br>
+            Bergstraße 16, 06366 Köthen (Anhalt), {{ 'Deutschland' if _de else 'Germany' }}<br>
+            {{ 'Vertreten durch' if _de else 'Represented by' }} Maximilian Scheinast-Peter {{ 'und' if _de else 'and' }} Janek Fabian Franz<br>
+            <a href="mailto:service@fyreflysystems.de">service@fyreflysystems.de</a>
+        </address>
+        {% if moved_to == 'impressum' %}
+            <p>{{ 'USt-IdNr.' if _de else 'VAT ID' }} DE370197687</p>
+            <p>{{ 'Inhaltlich verantwortlich nach § 18 Abs. 2 MStV' if _de else 'Responsible for editorial content under § 18(2) MStV' }} – Maximilian Scheinast-Peter, Bergstraße 16, 06366 Köthen (Anhalt), Deutschland.</p>
+            <a href="https://fyreflysystems.de/scientific/impressum/">{{ 'Vollständiges Impressum' if _de else 'Full provider notice' }}</a>
+        {% elif moved_to == 'privacy' %}
+            <p>{{ 'FyreFly Systems GbR ist für die Verarbeitung personenbezogener Daten in diesem Dienst verantwortlich. Die folgenden Hinweise ergänzen die' if _de else 'FyreFly Systems GbR is the controller for this service. This summary supplements the' }}
+            <a href="https://fyreflysystems.de/scientific/privacy/#phonos">{{ 'vollständige Datenschutzerklärung für Phonos' if _de else 'full Phonos privacy policy' }}</a>.</p>
+        {% else %}
+            <p><a href="https://fyreflysystems.de/scientific/terms/#phonos"><strong>{{ 'Vollständige Nutzungsbedingungen für den gehosteten Phonos-Dienst' if _de else 'Full terms of service for hosted Phonos' }}</strong></a></p>
+            <p>{{ 'Die folgenden Hinweise fassen Nutzung und Lizenzierung zusammen. Bitte lesen Sie vor der Registrierung den Abschnitt für Phonos in den verlinkten Bedingungen.' if _de else 'This page summarizes use and licensing. Read the Phonos section of the linked service terms before registering.' }}</p>
+        {% endif %}
+        {% else %}
+            <h2>{{ 'Betreiber dieser Installation' if _de else 'Who operates this installation?' }}</h2>
+            <p>{{ 'Fragen Sie die Organisation, die Ihnen den Zugang bereitgestellt hat, nach ihren Kontaktdaten, Nutzungsbedingungen, Datenschutzinformationen und Löschfristen. Die Softwarelizenz allein bestimmt nicht, wer Ihre Daten verarbeitet.' if _de else 'Ask the organization that provided access for its contact details, service terms, privacy notice and retention schedule. The software license alone does not determine who processes your data.' }}</p>
+        {% endif %}
+
         {% if moved_to == 'privacy' %}
             {% if _de %}
-            <h2>1. Lokale Datenhaltung &amp; Keine Telemetrie</h2>
-            <p>Diese Phonos-Instanz läuft als selbst gehostete Software. Die Phonos-Open-Source-Autoren (FyreFly Systems GbR / mxsp) erhalten <strong>keine Telemetrie, keine Analysedaten und keine biologischen Daten</strong> aus Ihrer Installation.</p>
-            <h2>2. Verantwortliche Stelle</h2>
-            <p>Die Administratorin, der Administrator oder die Organisation, die diesen Server betreibt, ist alleinige datenschutzrechtlich verantwortliche Stelle für lokale Benutzerkonten, Session-Cookies, Audit-Logs, hochgeladene Sequenzen/Strukturen und Notebooks in der Datenbank dieser Instanz.</p>
-            <h2>3. Externe Modell- &amp; KI-Anbieter</h2>
-            <p>Wenn Administratorinnen, Administratoren oder Nutzende externe API-Schlüssel konfigurieren (z. B. NVIDIA NIM <code>health.api.nvidia.com</code>, Google Gemini, OpenAI, Anthropic oder eigene HTTP-Endpunkte), werden die an diese Modelle übermittelten Eingaben direkt von diesem Server gemäß den API-Bedingungen der Betreibenden an den konfigurierten Endpunkt gesendet.</p>
+            <h2>Konten, Sicherheit und Projekte</h2>
+            <p>Phonos verarbeitet Anmeldedaten, Berechtigungen und Projektinhalte. Bei der Formularregistrierung werden die Bestätigung der Nutzungsbedingungen und der Zeitpunkt gespeichert. Bei E-Mail-Verifizierung kann auch die IP-Adresse erfasst werden. Freiwillige Profilangaben können Alter, Hochschule und Anschrift umfassen. Sicherheitsprotokolle können IP-Adresse, Browserkennung und Kontoaktivitäten enthalten. Berechtigte Projektmitglieder können geteilte Inhalte sehen.</p>
+            {% if hosted %}<p>Für die Bereitstellung des vereinbarten Dienstes gilt Art. 6 Abs. 1 lit. b DSGVO, für den Schutz vor Missbrauch und unbefugtem Zugriff Art. 6 Abs. 1 lit. f DSGVO. Cloudflare verarbeitet beim Aufruf Verbindungsdaten. Angaben zu weiteren Empfängern, Drittlandübermittlungen, Garantien und den jeweiligen Speicherfristen finden Sie in der oben verlinkten Erklärung.</p>{% endif %}
+            <h2>Externe Dienste</h2>
+            <p>Beim Laden von Bibliotheken etwa über jsDelivr oder cdnjs erhält der Anbieter Verbindungsdaten wie die IP-Adresse. Je nach Konfiguration können externe Rechenanbieter, Datenbanken und KI-Dienste Eingaben, Dateien, Suchbegriffe, Chatverläufe oder ausgewählte Projektinhalte erhalten. Diese Verarbeitung kann außerhalb des EWR stattfinden. Prüfen Sie vor der Übermittlung Ziel und Berechtigung. Laden Sie keine identifizierbaren Patienten- oder genetischen Daten ohne gesonderte Prüfung und Freigabe hoch.</p>
+            <h2>Cookies und Browserspeicher</h2>
             {% else %}
-            <h2>1. Local Data Residency &amp; Zero Telemetry</h2>
-            <p>This Phonos instance runs as self-hosted software. The Phonos open-source authors (FyreFly Systems GbR / mxsp) receive <strong>zero telemetry, zero analytics, and zero biological data</strong> from your installation.</p>
-            <h2>2. Data Controller</h2>
-            <p>The administrator or organization operating this server is the sole Data Controller for local user accounts, session cookies, audit logs, uploaded sequences/structures, and notebooks stored in this instance's database.</p>
-            <h2>3. External Model &amp; AI Provider Calls</h2>
-            <p>When an administrator or user configures external API keys (e.g., NVIDIA NIM <code>health.api.nvidia.com</code>, Google Gemini, OpenAI, Anthropic, or custom HTTP endpoints), inputs submitted to those models are sent directly from this server to the configured endpoint under the operator's own API terms.</p>
+            <h2>Accounts, security and projects</h2>
+            <p>Phonos processes sign-in details, permissions and workspace content. Form registration records acceptance of the terms and a timestamp. Email verification may also record an IP address. Optional profile details include age, university and address. Security logs can include IP addresses, browser identifiers and account activity. Authorized collaborators can view shared content.</p>
+            {% if hosted %}<p>Providing the agreed service relies on Article 6(1)(b) GDPR. Preventing abuse and unauthorized access relies on the legitimate interests in Article 6(1)(f). Cloudflare processes connection data when you visit. The full policy above describes further recipients, international transfers, safeguards and retention periods by category.</p>{% endif %}
+            <h2>External services</h2>
+            <p>When your browser loads libraries from providers such as jsDelivr or cdnjs, they receive connection details including your IP address. Depending on configuration, external compute providers, databases and AI services can receive prompts, files, queries, chat history or selected project content. Processing can occur outside the EEA. Check the destination and your permission to share before sending. Keep identifiable patient and genetic data out of the service unless separately reviewed and authorized.</p>
+            <h2>Cookies and browser storage</h2>
             {% endif %}
-        {% elif moved_to == 'impressum' %}
-            {% if _de %}
-            <h2>1. Betreiber der Self-Hosted-Instanz</h2>
-            <p>Diese Phonos-Installation wird eigenverantwortlich von der Administration dieses Hosts/Netzwerks betrieben. Wenden Sie sich bei Fragen zu Konten, Datenschutz oder dem Betrieb an Ihre lokale Labor- oder IT-Administration.</p>
-            <h2>2. Open-Source-Software-Attribution</h2>
-            <p>Bereitgestellt mit <strong>Phonos</strong> (Copyright &copy; 2026 FyreFly Systems GbR / mxsp), veröffentlicht unter der <em>Phonos Non-Commercial Source License (v1.0)</em> auf <a href="https://github.com/mxsp/phonos" target="_blank" rel="noopener">github.com/mxsp/phonos</a>.</p>
-            {% else %}
-            <h2>1. Self-Hosted Instance Operator</h2>
-            <p>This Phonos installation is operated independently by the administrator of this host/network. Contact your local lab or IT administrator for account, data-protection, or operational inquiries.</p>
-            <h2>2. Open-Source Software Attribution</h2>
-            <p>Powered by <strong>Phonos</strong> (Copyright &copy; 2026 FyreFly Systems GbR / mxsp), distributed under the <em>Phonos Non-Commercial Source License (v1.0)</em> at <a href="https://github.com/mxsp/phonos" target="_blank" rel="noopener">github.com/mxsp/phonos</a>.</p>
-            {% endif %}
-        {% else %}
-            {% if _de %}
-            <h2>1. Lizenz &amp; Nicht-kommerzieller Forschungsumfang</h2>
-            <p>Phonos ist unter der <strong>Phonos Non-Commercial Source License (v1.0)</strong> für persönliche Nutzung, akademische Forschung, Lehre und nicht-kommerzielle wissenschaftliche Experimente lizenziert. Eine kommerzielle Nutzung erfordert eine gesonderte schriftliche Lizenz.</p>
-            <h2>2. Biosicherheit, Biologische &amp; Chemische Sicherheit</h2>
             <ul>
-                <li>Nutzende dürfen Phonos oder angebundene Modelle niemals verwenden, um regulierte Krankheitserreger, biologische Toxine, Biowaffen oder gefährliche Agenzien zu entwerfen, zu optimieren oder zu screenen.</li>
-                <li>Generierte Moleküle und Sequenzen weisen unbekannte Toxizität und Reaktivität auf; jede Nasslabor-Synthese oder experimentelle Prüfung erfolgt ausschließlich auf eigenes Risiko der Nutzenden und der betreibenden Institution unter qualifizierter Biosicherheitsaufsicht.</li>
+                <li>{{ 'Sitzung und Anmeldeschutz für den Zugang zum Konto' if _de else 'Session and sign-in protection for account access' }}</li>
+                <li><code>phonos_remember</code> – {{ 'optional angemeldet bleiben, 30 Tage ab Erneuerung, höchstens 90 Tage ab Ausstellung' if _de else 'optional persistent sign-in, 30 days after renewal with a 90-day limit from issue' }}</li>
+                <li><code>phonos_2fa_trust</code> – {{ 'vertrauenswürdiges Gerät für 3 Tage' if _de else 'trusted device for 3 days' }}</li>
+                <li><code>phonos-language</code> – {{ 'Sprachauswahl für bis zu ein Jahr' if _de else 'language preference for up to one year' }}</li>
+                <li>{{ 'Der Sitzungsspeicher merkt sich Hinweise im Tab. Lokale Einstellungen wie Diagrammlayouts und Design können bis zum Löschen der Websitedaten erhalten bleiben.' if _de else 'Session storage remembers dismissed notices in the tab. Local preferences such as diagram layouts and themes can remain until you clear site data.' }}</li>
             </ul>
-            <h2>3. Lizenzbedingungen angebundener Modelle</h2>
-            <p>Angebundene Modelle unterliegen ihren eigenen Upstream-Lizenzen (siehe <a href="{{ url_for('licenses') }}?lang=de">Modell- &amp; OSS-Lizenzen</a>). Insbesondere ist NVIDIA <strong>MolMIM</strong> gemäß der NVIDIA AI Foundation Models Community License auf nicht-kommerzielle Forschung &amp; Entwicklung beschränkt, sofern keine gesonderte NVIDIA-Enterprise-Vereinbarung besteht.</p>
-            <h2>4. Haftungsausschluss</h2>
-            <p>DIE SOFTWARE UND ALLE VORHERSAGEN WERDEN OHNE MÄNGELGEWÄHR („AS IS“) UND OHNE AUSDRÜCKLICHE ODER STILLSCHWEIGENDE GARANTIEN JEGLICHER ART BEREITGESTELLT.</p>
-            {% else %}
-            <h2>1. License &amp; Non-Commercial Research Scope</h2>
-            <p>Phonos is licensed under the <strong>Phonos Non-Commercial Source License (v1.0)</strong> for personal use, academic research, education, and non-commercial scientific experimentation. Commercial deployment requires a separate written license.</p>
-            <h2>2. Biosecurity, Biosafety &amp; Chemical Safety</h2>
-            <ul>
-                <li>Users must never use Phonos or connected models to design, optimize, or screen regulated pathogens, biological toxins, bioweapons, or hazardous agents.</li>
-                <li>Generated molecules and sequences have unknown toxicity and reactivity; any wet-lab synthesis or assay is performed solely at the user's and operating institution's own risk under qualified biosafety oversight.</li>
-            </ul>
-            <h2>3. Upstream Model Terms</h2>
-            <p>Connected models carry their own upstream licenses (see <a href="{{ url_for('licenses') }}?lang=en">Licenses &amp; Models</a>). Notably, NVIDIA <strong>MolMIM</strong> is restricted to non-commercial research &amp; development under the NVIDIA AI Foundation Models Community License unless covered by an NVIDIA Enterprise agreement.</p>
-            <h2>4. No Warranty</h2>
-            <p>THE SOFTWARE AND ALL PREDICTIONS ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED.</p>
-            {% endif %}
+            <h2>{{ 'Ihre Rechte' if _de else 'Your rights' }}</h2>
+            <p>{{ 'Wenden Sie sich an die verantwortliche Stelle für Auskunft, Berichtigung, Löschung, Einschränkung oder Datenübertragbarkeit. Sie können einer Verarbeitung aufgrund berechtigter Interessen aus Gründen Ihrer besonderen Situation widersprechen, Einwilligungen für die Zukunft widerrufen und sich bei einer Datenschutzaufsichtsbehörde beschweren. Die gesetzlichen Voraussetzungen gelten jeweils.' if _de else 'Contact the controller to request access, correction, deletion, restriction or portability where applicable. You may object to legitimate-interest processing on grounds specific to your situation, withdraw consent for future processing and complain to a data protection authority.' }}</p>
+        {% elif moved_to == 'terms' %}
+            <h2>{{ 'Zugang und Inhalte' if _de else 'Access and content' }}</h2>
+            <p>{{ 'Schützen Sie Ihre Zugangsdaten. Verwenden Sie nur Inhalte, die Sie verarbeiten, teilen und an die ausgewählten Dienste übermitteln dürfen. Prüfen Sie generierte Inhalte vor der Nutzung. Beachten Sie die gesetzlichen Vorgaben sowie die Sicherheits- und Nutzungsbeschränkungen der Lizenz.' if _de else 'Protect your account credentials. Use only material you may process, share and transmit to the selected services. Review generated content before relying on it. Comply with applicable law and the safety and use restrictions in the license.' }}</p>
+            <h2>{{ 'Software und Modelle' if _de else 'Software and models' }}</h2>
+            <p>{{ 'Für die Kernsoftware gilt die' if _de else 'The core software is distributed under the' }} <a href="https://github.com/mxsp/phonos/blob/main/LICENSE">Phonos Non-Commercial Source License v1.0</a>.
+            {{ 'Kommerzielle Nutzung erfordert eine gesonderte schriftliche Lizenz. Bei Weitergabe sind Änderungen kenntlich zu machen und der Urheberrechtsvermerk, der vollständige Lizenztext sowie THIRD_PARTY_LICENSES.md und DISCLAIMER.md beizufügen.' if _de else 'Commercial use requires a separate written license. Redistribution requires marking modifications and retaining the copyright notice, complete license, THIRD_PARTY_LICENSES.md and DISCLAIMER.md.' }}</p>
+            <p>{{ 'Für das eigenständige SDK gilt dessen MIT-Lizenz. Für Modellcode, Gewichte, Daten und APIs können jeweils eigene Bedingungen gelten.' if _de else 'The standalone SDK has its own MIT license. Separate terms may apply to model code, weights, data and APIs.' }} <a href="{{ url_for('licenses', lang=moved_lang) }}">{{ 'Lizenzen und Quellen' if _de else 'Licenses and sources' }}</a></p>
+            <p>{{ 'Zwingende gesetzliche Rechte und Haftung bleiben unberührt.' if _de else 'Mandatory statutory rights and liability remain unaffected.' }}</p>
         {% endif %}
 
         <footer>

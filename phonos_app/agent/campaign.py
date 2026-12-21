@@ -28,7 +28,7 @@ import threading
 import time
 from typing import Any
 
-from . import artifacts, lessons, msgqueue
+from . import artifacts, campaign_graph, lessons, msgqueue
 from .db import as_dict, as_dicts, ensure_schema, independent_db, load_json
 from .tools import ToolContext, ToolError, ToolSpec
 
@@ -192,7 +192,9 @@ def blackboard_post(
     )
     db.commit()
     row = db.execute("SELECT * FROM phonos_agent_blackboard WHERE id = %s", (cur.lastrowid,)).fetchone()
-    return _bb_out(as_dict(row)) or {}
+    out = _bb_out(as_dict(row)) or {}
+    campaign_graph.mirror_blackboard(db, scope, out)
+    return out
 
 
 def blackboard_read(
@@ -343,7 +345,9 @@ def ledger_upsert(
     row = db.execute(
         "SELECT * FROM phonos_agent_ledger WHERE scope_key = %s AND entry_key = %s", (scope, ekey)
     ).fetchone()
-    return _ledger_out(as_dict(row)) or {}
+    out = _ledger_out(as_dict(row)) or {}
+    campaign_graph.mirror_ledger(db, scope, out)
+    return out
 
 
 def ledger_list(
@@ -651,7 +655,9 @@ def hypothesis_upsert(
     row = db.execute(
         "SELECT * FROM phonos_agent_hypotheses WHERE scope_key = %s AND node_key = %s", (scope, nkey)
     ).fetchone()
-    return _hyp_out(as_dict(row)) or {}
+    out = _hyp_out(as_dict(row)) or {}
+    campaign_graph.mirror_hypothesis(db, scope, out)
+    return out
 
 
 def hypothesis_list(db, scope: str, *, include_closed: bool = True, limit: int = 80) -> list[dict]:

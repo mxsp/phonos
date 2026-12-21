@@ -77,14 +77,15 @@ def _render_legal(default_template: str, lang_overrides: dict, **context):
     lang = _detect_lang()
     template = lang_overrides.get(lang, default_template)
     response = make_response(render_template(template, lang=lang, **context))
-    # Persist the user's choice for one year so subsequent requests pick it up
-    response.set_cookie(
-        LANGUAGE_COOKIE,
-        lang,
-        max_age=60 * 60 * 24 * 365,
-        samesite='Lax',
-        secure=Config.SESSION_COOKIE_SECURE,
-    )
+    # Do not turn browser language detection into a persistent preference.
+    response.headers['Content-Language'] = lang
+    response.cache_control.private = True
+    response.cache_control.no_store = True
+    if request.args.get('lang', '').lower() in SUPPORTED_LANGS:
+        response.set_cookie(
+            LANGUAGE_COOKIE, lang, max_age=60 * 60 * 24 * 365,
+            samesite='Lax', secure=Config.SESSION_COOKIE_SECURE or request.is_secure,
+        )
     return response
 
 
@@ -923,7 +924,7 @@ def register():
     address = (request.form.get('address') or '').strip() or None
     password = request.form.get('password') or ''
     confirm_password = request.form.get('confirm_password') or ''
-    accept_tos = request.form.get('accept_tos')
+    accept_tos = request.form.get('accept_tos', '').lower() in {'on', 'true', '1'}
 
     # Validation
     if not username or not password or (email_required and (not email or not legal_name)):
@@ -936,7 +937,7 @@ def register():
         return render_template('register.html', trusted_tester_mode=tt_mode, email_required=email_required, error='Password must be at least 8 characters.')
 
     if not accept_tos:
-        return render_template('register.html', trusted_tester_mode=tt_mode, email_required=email_required, error='You must accept the Terms and Privacy Policy.')
+        return render_template('register.html', trusted_tester_mode=tt_mode, email_required=email_required, error='You must accept the Terms of Service to register.')
 
     # Check if user already exists
     db = get_db()
@@ -966,6 +967,7 @@ def register():
                 email=email or None,
                 legal_name=legal_name or username,
                 actor=username,
+                terms_accepted=accept_tos,
             )
             if cnt == 0:
                 ensure_default_lab_team(db, acct['id'], os.environ.get('PHONOS_LAB_NAME', 'Phonos Lab'))

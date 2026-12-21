@@ -358,3 +358,44 @@ def chat_run(chat_id: int):
         _kick(current_app._get_current_object(), chat_id)
     return _json({"status": "success", "run": bgruns.latest(db, chat_id), "queue": queue,
                   "queued_count": len(queue)})
+
+
+# ---------------------------------------------------------------------------
+# project knowledge bridge (knowledge_bridge.py): what the project knows, as Pandora sees it
+# ---------------------------------------------------------------------------
+@agent_bp.route("/api/agent/knowledge", methods=["GET"])
+@login_required
+def knowledge_recall():
+    """``?q=`` (text) and/or ``?keys=a,b``: the same recall Pandora gets; ``?preview=1`` adds the prompt block."""
+    from . import knowledge_bridge
+
+    db = get_db()
+    try:
+        key = _lib_scope(db)
+    except _Refused as exc:
+        return _error(str(exc), exc.status)
+    user = _user(db)
+    query = (request.args.get("q") or "").strip()[:500]
+    keys = [k.strip() for k in (request.args.get("keys") or "").split(",") if k.strip()][:12]
+    project_id = int(key.split(":", 1)[1]) if key.startswith("project:") else None
+    if not query and not keys:
+        return _json({"status": "success", "health": knowledge_bridge.health(db, key)})
+    data = knowledge_bridge.recall(db, key, user_id=int(user["id"]), project_id=project_id, query=query, keys=keys)
+    if request.args.get("preview") in ("1", "true"):
+        from types import SimpleNamespace
+
+        data["prompt_block"] = knowledge_bridge.prompt_block(db, user, SimpleNamespace(project_id=project_id), query)
+    return _json({"status": "success", **data})
+
+
+@agent_bp.route("/api/agent/knowledge/health", methods=["GET"])
+@login_required
+def knowledge_health():
+    from . import knowledge_bridge
+
+    db = get_db()
+    try:
+        key = _lib_scope(db)
+    except _Refused as exc:
+        return _error(str(exc), exc.status)
+    return _json({"status": "success", **knowledge_bridge.health(db, key)})

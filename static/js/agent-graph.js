@@ -508,6 +508,10 @@
             this.pointerScreen = { x: 0, y: 0 };
 
             this.cam = { x: 0, y: 0, zoom: 1, targetX: 0, targetY: 0, targetZoom: 1, lerping: false };
+            // 3D view: the same graph through an orbiting perspective camera (see _draw3D). Nodes carry a z next to x and y.
+            this.mode3d = localStorage.getItem('phonos-agent-graph-3d') === '1';
+            this.spin3d = localStorage.getItem('phonos-agent-graph-spin') !== '0';
+            this.cam3 = { yaw: 0.55, pitch: 0.34, dist: 900, fitDist: 900, minDist: 60, maxDist: 9000, tx: 0, ty: 0, tz: 0, goal: null, auto: true };
             this.simEnergy = 0;
             this.animFrame = null;
             this.lastFrameTs = 0;
@@ -562,6 +566,25 @@
                 layoutGroup.appendChild(btn);
             });
 
+            this.mode3dBtn = h('button', {
+                type: 'button',
+                class: 'pag-seg-btn' + (this.mode3d ? ' is-active' : ''),
+                text: '3D',
+                title: 'Show the graph in 3D: drag to rotate, scroll to zoom, shift-drag to pan',
+                'aria-pressed': this.mode3d ? 'true' : 'false',
+                onclick: () => this.setMode3d(!this.mode3d),
+            });
+            this.spinBtn = h('button', {
+                type: 'button',
+                class: 'pag-seg-btn' + (this.spin3d ? ' is-active' : ''),
+                text: 'Spin',
+                title: 'Turn the 3D graph slowly while nothing is hovered, selected or dragged',
+                'aria-pressed': this.spin3d ? 'true' : 'false',
+                hidden: !this.mode3d,
+                onclick: () => this.setSpin3d(!this.spin3d),
+            });
+            const modeGroup = h('div', { class: 'pag-seg', role: 'group', 'aria-label': 'Graph view' }, [this.mode3dBtn, this.spinBtn]);
+
             const iconBtn = (iconName, title, onClick, extraClass) => h('button', {
                 type: 'button',
                 class: 'pag-icon-btn' + (extraClass ? ' ' + extraClass : ''),
@@ -607,6 +630,7 @@
                     ]),
                 ]),
                 h('div', { class: 'pag-topbar-right' }, [
+                    modeGroup,
                     layoutGroup,
                     h('div', { class: 'pag-tool-divider' }),
                     this.followBtn,
@@ -705,7 +729,7 @@
             ]);
 
             // Floating minimap (bottom-left above stats pill)
-            this.minimapWrap = h('div', { class: 'pag-minimap-wrap', title: 'Click or drag to pan viewport' });
+            this.minimapWrap = h('div', { class: 'pag-minimap-wrap', title: 'Click or drag to pan viewport', hidden: this.mode3d });
             this.minimapCanvas = h('canvas', { class: 'pag-minimap', width: '148', height: '94' });
             this.minimapCtx = this.minimapCanvas.getContext('2d');
             this.minimapWrap.appendChild(this.minimapCanvas);
@@ -784,7 +808,7 @@
             const rawEdges = (graphData && graphData.edges) || [];
             const prevPositions = new Map();
             this.nodesMap.forEach((n, key) => {
-                prevPositions.set(key, { x: n.x, y: n.y, vx: n.vx, vy: n.vy, pinned: n.pinned });
+                prevPositions.set(key, { x: n.x, y: n.y, z: n.z, vx: n.vx, vy: n.vy, pinned: n.pinned });
             });
 
             this.nodesMap.clear();
@@ -797,8 +821,10 @@
                 const node = Object.assign({}, rn, {
                     x: pinnedPos ? Number(pinnedPos.x) : (prev ? prev.x : (Math.cos(idx * 1.1) * 140)),
                     y: pinnedPos ? Number(pinnedPos.y) : (prev ? prev.y : (Math.sin(idx * 1.1) * 140)),
+                    z: prev ? prev.z : undefined,
                     vx: 0,
                     vy: 0,
+                    vz: 0,
                     pinned: !!pinnedPos || (prev ? prev.pinned : false),
                     bornAt: performance.now(),
                 });
@@ -893,6 +919,7 @@
                         inheritedPos.set(newKey, {
                             x: oldNode.x,
                             y: oldNode.y,
+                            z: oldNode.z,
                             vx: oldNode.vx,
                             vy: oldNode.vy,
                             pinned: oldNode.pinned,
@@ -964,6 +991,8 @@
                     const node = Object.assign({}, rn, {
                         x: startX,
                         y: startY,
+                        z: inherited ? inherited.z : undefined,
+                        vz: 0,
                         vx: inherited ? inherited.vx : 0,
                         vy: inherited ? inherited.vy : 0,
                         pinned: !!pinnedPos || !!(inherited && inherited.pinned),
@@ -1071,6 +1100,36 @@
             }
         }
 
+        setMode3d(on) {
+            this.mode3d = !!on;
+            try { localStorage.setItem('phonos-agent-graph-3d', this.mode3d ? '1' : '0'); } catch (e) { /* ignore */ }
+            this.mode3dBtn.classList.toggle('is-active', this.mode3d);
+            this.mode3dBtn.setAttribute('aria-pressed', this.mode3d ? 'true' : 'false');
+            this.spinBtn.hidden = !this.mode3d;
+            if (this.minimapWrap) this.minimapWrap.hidden = this.mode3d;
+            this._hideTooltip();
+            if (this.mode3d) {
+                this._ensureZ(true);
+                this.cam3.auto = true;
+                if (this.layout === 'force') this.simEnergy = Math.max(this.simEnergy, 0.7);
+                this._fit3(false);
+            } else {
+                // Nodes pinned by hand in 3D only stood still there; in 2D they move with the layout again.
+                this.nodes.forEach((n) => { if (n.pin3) { n.pin3 = false; if (!(n.data && n.data.pinned_pos)) n.pinned = false; } });
+                if (this.layout === 'force') this.simEnergy = Math.max(this.simEnergy, 0.35);
+                this.fitToView(false);
+            }
+            this._lastChange = performance.now();
+        }
+
+        setSpin3d(on) {
+            this.spin3d = !!on;
+            try { localStorage.setItem('phonos-agent-graph-spin', this.spin3d ? '1' : '0'); } catch (e) { /* ignore */ }
+            this.spinBtn.classList.toggle('is-active', this.spin3d);
+            this.spinBtn.setAttribute('aria-pressed', this.spin3d ? 'true' : 'false');
+            this._lastChange = performance.now();
+        }
+
         selectNode(nodeKey) {
             this.selectedKey = nodeKey && this.nodesMap.has(nodeKey) ? nodeKey : null;
             this._lastChange = performance.now();
@@ -1088,6 +1147,7 @@
         focusNode(nodeKey, targetZoom) {
             const node = this.nodesMap.get(nodeKey);
             if (!node) return;
+            if (this.mode3d) { this._focus3(node); return; }
             const viewW = this._visibleCanvasWidth();
             const z = targetZoom != null ? targetZoom : Math.max(this.cam.zoom, 1.0);
             this.cam.targetZoom = Math.max(0.25, Math.min(2.6, z));
@@ -1098,6 +1158,7 @@
         }
 
         fitToView(animate) {
+            if (this.mode3d) { this.cam3.auto = true; this._fit3(animate); return; }
             const viewW = this._visibleCanvasWidth();
             const vis = this._visibleNodes();
             if (!vis.length) {
@@ -1368,6 +1429,7 @@
                 }
                 this.simEnergy = 1.0;
             }
+            if (this.mode3d) this._ensureZ(!incremental);
         }
 
         _initForcePositions() {
@@ -1581,6 +1643,8 @@
             }
             const byKey = new Map();
             vis.forEach((n) => byKey.set(n.node_key, n));
+            const D3 = !!this.mode3d;
+            if (D3) this._ensureZ(false);
 
             // Smooth velocity-Verlet cooling scaled by alpha & user distance slider so dense graphs stay crisp & tunable
             const distScale = (this.distancePercent || 100) / 100;
@@ -1601,7 +1665,8 @@
                     const bSub = !!(b.data && b.data.from_subagent);
                     let dx = b.x - a.x;
                     let dy = b.y - a.y;
-                    let distSq = dx * dx + dy * dy;
+                    let dz = D3 ? b.z - a.z : 0;
+                    let distSq = dx * dx + dy * dy + dz * dz;
                     if (distSq > maxRepelSq) return;
                     if (distSq < 4) {
                         const ang = ((i * 31 + j * 17) % 360) * (Math.PI / 180);
@@ -1620,10 +1685,11 @@
                     }
                     const fx = (dx / dist) * force;
                     const fy = (dy / dist) * force;
+                    const fz = (dz / dist) * force;
                     const ma = a.kind === 'session' ? 0.2 : (a.kind === 'subagent' ? 0.55 : 1);
                     const mb = b.kind === 'session' ? 0.2 : (b.kind === 'subagent' ? 0.55 : 1);
-                    if (!a.pinned && a !== this.draggingNode) { a.vx -= fx * ma; a.vy -= fy * ma; }
-                    if (!b.pinned && b !== this.draggingNode) { b.vx += fx * mb; b.vy += fy * mb; }
+                    if (!a.pinned && a !== this.draggingNode) { a.vx -= fx * ma; a.vy -= fy * ma; if (D3) a.vz -= fz * ma; }
+                    if (!b.pinned && b !== this.draggingNode) { b.vx += fx * mb; b.vy += fy * mb; if (D3) b.vz += fz * mb; }
             });
 
             this.edges.forEach((e) => {
@@ -1632,7 +1698,8 @@
                 if (!s || !t) return;
                 const dx = t.x - s.x;
                 const dy = t.y - s.y;
-                const dist = Math.sqrt(dx * dx + dy * dy) || 1;
+                const dz = D3 ? t.z - s.z : 0;
+                const dist = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1;
                 const srcIsSubTool = !!(s.data && s.data.from_subagent);
                 let ideal = 118;
                 let weight = 1.0;
@@ -1652,10 +1719,11 @@
                 const force = (dist - ideal) * springBase * weight * (0.45 + 0.55 * hubScale);
                 const fx = (dx / dist) * force;
                 const fy = (dy / dist) * force;
+                const fz = (dz / dist) * force;
                 const ms = s.kind === 'session' ? 0.2 : (e.relation === 'subagent_called' ? 0.25 : 1);
                 const mt = t.kind === 'session' ? 0.2 : 1;
-                if (!s.pinned && s !== this.draggingNode) { s.vx += fx * ms; s.vy += fy * ms; }
-                if (!t.pinned && t !== this.draggingNode) { t.vx -= fx * mt; t.vy -= fy * mt; }
+                if (!s.pinned && s !== this.draggingNode) { s.vx += fx * ms; s.vy += fy * ms; if (D3) s.vz += fz * ms; }
+                if (!t.pinned && t !== this.draggingNode) { t.vx -= fx * mt; t.vy -= fy * mt; if (D3) t.vz -= fz * mt; }
             });
 
             const maxSpeed = 14 * Math.max(1, distScale * 0.85) * alpha;
@@ -1665,34 +1733,39 @@
                 if (n.pinned || n === this.draggingNode) {
                     n.vx = 0;
                     n.vy = 0;
+                    n.vz = 0;
                     return;
                 }
                 const g = n.kind === 'session' ? gravity * 6.0 : gravity;
                 n.vx = (n.vx - n.x * g) * damping;
                 n.vy = (n.vy - n.y * g) * damping;
+                if (D3) n.vz = (n.vz - n.z * g) * damping;
                 // Soft radial containment so no outlier node can ever drift into space and break fitToView()
-                const rDist = Math.sqrt(n.x * n.x + n.y * n.y);
+                const rDist = Math.sqrt(n.x * n.x + n.y * n.y + (D3 ? n.z * n.z : 0));
                 if (rDist > boundR) {
                     const pull = (rDist - boundR) * 0.08 * alpha;
                     n.vx -= (n.x / rDist) * pull;
                     n.vy -= (n.y / rDist) * pull;
+                    if (D3) n.vz -= (n.z / rDist) * pull;
                 }
-                const speed = Math.sqrt(n.vx * n.vx + n.vy * n.vy);
+                const speed = Math.sqrt(n.vx * n.vx + n.vy * n.vy + (D3 ? n.vz * n.vz : 0));
                 if (speed > maxSpeed && speed > 0) {
                     n.vx = (n.vx / speed) * maxSpeed;
                     n.vy = (n.vy / speed) * maxSpeed;
+                    if (D3) n.vz = (n.vz / speed) * maxSpeed;
                     totalSpeed += maxSpeed;
                 } else {
                     totalSpeed += speed;
                 }
                 n.x += n.vx;
                 n.y += n.vy;
+                if (D3) n.z += n.vz;
             });
 
             this.simEnergy *= count > 50 ? 0.964 : 0.976;
             if (totalSpeed < 0.05 * count && this.simEnergy < 0.14) {
                 this.simEnergy = 0;
-                vis.forEach((n) => { n.vx = 0; n.vy = 0; });
+                vis.forEach((n) => { n.vx = 0; n.vy = 0; n.vz = 0; });
             }
         }
 
@@ -1766,7 +1839,8 @@
                 if (!this.mounted) return;
                 // Full speed while something moves, a calm rate while work is running, nearly still otherwise.
                 const t0 = performance.now();
-                const busy = this.simEnergy > 0.004 || this.cam.lerping || this.draggingNode || this.isPanning
+                const spinning = this._spinning3();
+                const busy = spinning || (this.mode3d && this.cam3.goal) || this.simEnergy > 0.004 || this.cam.lerping || this.draggingNode || this.isPanning
                     || t0 - (this._lastInput || 0) < 400 || t0 - (this._lastChange || 0) < 400;
                 const gap = busy ? 0 : (this._running ? 40 : (this._visibleNodes().length > BIG || REDUCED_MOTION ? 500 : 80));
                 if (gap && ts - (this.lastFrameTs || 0) < gap) {
@@ -1799,10 +1873,11 @@
                         this.cam.lerping = false;
                     }
                 }
+                if (this.mode3d) this._step3(dt, spinning);
                 this._stepForceSimulation();
                 this._draw(ts);
                 this._frameCount += 1;
-                if (this._frameCount % 4 === 0 || this.simEnergy > 0.01 || this.cam.lerping) {
+                if (!this.mode3d && (this._frameCount % 4 === 0 || this.simEnergy > 0.01 || this.cam.lerping)) {
                     if (this._frameCount % (this.nodes.length > BIG ? 12 : 3) === 0 || (!this.simEnergy && !this.cam.lerping && this.nodes.length <= BIG)) {
                         this._drawMinimap();
                     }
@@ -1814,6 +1889,7 @@
 
         _draw(ts) {
             if (!this.ctx || !this.width || !this.height) return;
+            if (this.mode3d) { this._draw3D(ts); return; }
             const ctx = this.ctx;
             ctx.save();
             ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
@@ -2362,7 +2438,7 @@
                 this.pointerWorld = world;
                 this.cam.lerping = false;
 
-                const hit = this._hitTest(world.x, world.y);
+                const hit = this.mode3d ? this._hitTest3(sx, sy) : this._hitTest(world.x, world.y);
                 if (this.linkMode) {
                     if (hit) this._handleLinkClick(hit);
                     return;
@@ -2371,11 +2447,13 @@
                     this.draggingNode = hit;
                     this.dragMoved = false;
                     this.dragOffset = { x: world.x - hit.x, y: world.y - hit.y };
+                    this.dragStart = { x: sx, y: sy };
                     canvas.style.cursor = 'grabbing';
                 } else {
                     this.isPanning = true;
                     this.dragMoved = false;
                     this.panStart = { x: sx - this.cam.x, y: sy - this.cam.y };
+                    this.orbit = { sx: sx, sy: sy, lx: sx, ly: sy, yaw: this.cam3.yaw, pitch: this.cam3.pitch, shift: !!e.shiftKey };
                     canvas.style.cursor = 'grabbing';
                 }
             });
@@ -2390,6 +2468,16 @@
                 this.pointerWorld = world;
                 this.pointerScreen = { x: sx, y: sy };
 
+                if (this.draggingNode && this.mode3d) {
+                    this._drag3(sx, sy);
+                    this._hideTooltip();
+                    return;
+                }
+                if (this.isPanning && this.mode3d) {
+                    this._orbit3(sx, sy);
+                    this._hideTooltip();
+                    return;
+                }
                 if (this.draggingNode) {
                     const nx = world.x - this.dragOffset.x;
                     const ny = world.y - this.dragOffset.y;
@@ -2417,7 +2505,7 @@
                     }
                     return;
                 }
-                const hit = this._hitTest(world.x, world.y);
+                const hit = this.mode3d ? this._hitTest3(sx, sy) : this._hitTest(world.x, world.y);
                 this.hoveredKey = hit ? hit.node_key : null;
                 canvas.style.cursor = this.linkMode ? 'crosshair' : (hit ? 'pointer' : 'grab');
                 if (hit) this._showTooltip(hit, sx, sy);
@@ -2431,7 +2519,8 @@
                     this.draggingNode = null;
                     canvas.style.cursor = 'pointer';
                     if (this.dragMoved) {
-                        this._persistNodePatch(node.node_key, { pinned_pos: { x: Math.round(node.x), y: Math.round(node.y) } });
+                        // A node moved in 3D stays where it is for this view only: its saved 2D position is untouched.
+                        if (!this.mode3d) this._persistNodePatch(node.node_key, { pinned_pos: { x: Math.round(node.x), y: Math.round(node.y) } });
                     } else {
                         this.selectNode(node.node_key);
                     }
@@ -2448,7 +2537,7 @@
             canvas.addEventListener('dblclick', (e) => {
                 const rect = canvas.getBoundingClientRect();
                 const world = this._screenToWorld(e.clientX - rect.left, e.clientY - rect.top);
-                const hit = this._hitTest(world.x, world.y);
+                const hit = this.mode3d ? this._hitTest3(e.clientX - rect.left, e.clientY - rect.top) : this._hitTest(world.x, world.y);
                 if (hit) {
                     this.selectNode(hit.node_key);
                     this.focusNode(hit.node_key, 1.2);
@@ -2493,7 +2582,391 @@
             window.addEventListener('resize', () => { if (this.mounted) this.resize(); });
         }
 
+        // ---------------------------------------------------------------------
+        // 3D view. The same nodes and edges through an orbiting perspective camera: drag to rotate, scroll to zoom,
+        // shift-drag to pan, drag a node to move it, click to inspect. Layouts keep working (Force relaxes in three
+        // dimensions, Radial stacks its rings into a cone, Flow spreads its cards in depth). Nodes are drawn by the
+        // ordinary _drawNode, scaled by their distance, so every glyph, pulse, badge and label stays the same.
+        // ---------------------------------------------------------------------
+        _spinning3() {
+            return this.mode3d && this.spin3d && !REDUCED_MOTION && !this.draggingNode && !this.isPanning
+                && !this.hoveredKey && !this.selectedKey && !this.linkMode;
+        }
+
+        // Every node gets a z (a node that arrives later starts beside its parent). reassign: spread them anew.
+        _ensureZ(reassign) {
+            let spread = 0;
+            let depths = null;
+            const unit = (text) => {
+                let hash = 2166136261;
+                for (let i = 0; i < text.length; i += 1) { hash ^= text.charCodeAt(i); hash = Math.imul(hash, 16777619); }
+                return ((hash >>> 0) % 100000) / 100000;
+            };
+            this.nodes.forEach((n) => {
+                if (!reassign && Number.isFinite(n.z)) {
+                    if (!Number.isFinite(n.vz)) n.vz = 0;
+                    return;
+                }
+                if (!spread) {
+                    let reach = 0;
+                    this.nodes.forEach((m) => { reach = Math.max(reach, Math.abs(m.x || 0), Math.abs(m.y || 0)); });
+                    spread = Math.max(70, Math.min(420, reach * 0.55));
+                    if (reassign && this.layout === 'radial') depths = this._computeNodeDepths();
+                }
+                const distScale = (this.distancePercent || 100) / 100;
+                let z;
+                if (n.kind === 'session') z = 0;
+                else if (this.layout === 'flow') z = (unit(n.node_key + '#f') - 0.5) * 110;
+                else if (depths) z = -(depths.get(n.node_key) || 0) * 46 * distScale + (unit(n.node_key) - 0.5) * 30;
+                else {
+                    const parent = !reassign && n.parent_key ? this.nodesMap.get(n.parent_key) : null;
+                    const near = parent && Number.isFinite(parent.z);
+                    z = (near ? parent.z : 0) + (unit(n.node_key + '#z') * 2 - 1) * spread * (near ? 0.35 : 1);
+                }
+                n.z = z;
+                n.vz = 0;
+            });
+        }
+
+        _project3(vis) {
+            const c = this.cam3;
+            const cy = Math.cos(c.yaw); const sy = Math.sin(c.yaw);
+            const cp = Math.cos(c.pitch); const sp = Math.sin(c.pitch);
+            this._rot3 = { cy: cy, sy: sy, cp: cp, sp: sp };
+            const viewW = this._visibleCanvasWidth();
+            const ox = viewW / 2;
+            const oy = this.height / 2;
+            const focal = Math.min(viewW, this.height) * 1.15;
+            this._focal3 = focal;
+            if (!this._p3) this._p3 = new Map();
+            vis.forEach((n) => {
+                const x = n.x - c.tx; const y = n.y - c.ty; const z = (n.z || 0) - c.tz;
+                const x1 = x * cy + z * sy; const z1 = -x * sy + z * cy;
+                const y2 = y * cp - z1 * sp; const z2 = y * sp + z1 * cp;
+                let p = this._p3.get(n.node_key);
+                if (!p) { p = {}; this._p3.set(n.node_key, p); }
+                p.d = Math.max(20, c.dist + z2);
+                p.k = focal / p.d;
+                p.x = ox + x1 * p.k;
+                p.y = oy + y2 * p.k;
+                p.ke = Math.min(1.8, 700 / p.d);   // drawn size: 1 at a distance of 700 units
+            });
+        }
+
+        // A screen movement at one depth as a movement of the layout (the inverse of the camera rotation).
+        _unrotate3(sx, sy) {
+            const r = this._rot3 || { cy: 1, sy: 0, cp: 1, sp: 0 };
+            const y = sy * r.cp;
+            const z1 = -sy * r.sp;
+            return { x: sx * r.cy - z1 * r.sy, y: y, z: sx * r.sy + z1 * r.cy };
+        }
+
+        _r3(node) {
+            const box = this._nodeBox(node);
+            return box.shape === 'card' ? box.h / 2 : box.r;
+        }
+
+        _hitTest3(sx, sy) {
+            const order = this._order3;
+            if (!order) return null;
+            for (let i = order.length - 1; i >= 0; i -= 1) {
+                const n = order[i];
+                const p = this._p3 && this._p3.get(n.node_key);
+                if (!p) continue;
+                const box = this._nodeBox(n);
+                const dx = sx - p.x;
+                const dy = sy - p.y;
+                if (box.shape === 'card') {
+                    if (Math.abs(dx) <= (box.w / 2) * p.ke && Math.abs(dy) <= (box.h / 2) * p.ke) return n;
+                } else if (dx * dx + dy * dy <= (box.r * p.ke + 7) * (box.r * p.ke + 7)) {
+                    return n;
+                }
+            }
+            return null;
+        }
+
+        _fit3(animate) {
+            const c = this.cam3;
+            const vis = this._visibleNodes();
+            if (!vis.length) {
+                c.tx = 0; c.ty = 0; c.tz = 0; c.dist = c.fitDist = 700; c.goal = null;
+                return;
+            }
+            this._ensureZ(false);
+            let cx = 0; let cy = 0; let cz = 0;
+            vis.forEach((n) => { cx += n.x; cy += n.y; cz += n.z || 0; });
+            cx /= vis.length; cy /= vis.length; cz /= vis.length;
+            let r = 60;
+            vis.forEach((n) => {
+                const dx = n.x - cx; const dy = n.y - cy; const dz = (n.z || 0) - cz;
+                r = Math.max(r, Math.sqrt(dx * dx + dy * dy + dz * dz) + this._r3(n) + 16);
+            });
+            c.fitDist = r * 2.5;
+            c.minDist = Math.max(40, r * 0.25);
+            c.maxDist = r * 14;
+            if (animate) {
+                c.goal = { x: cx, y: cy, z: cz, dist: c.fitDist };
+            } else {
+                c.tx = cx; c.ty = cy; c.tz = cz; c.dist = c.fitDist; c.goal = null;
+            }
+        }
+
+        _focus3(node) {
+            const c = this.cam3;
+            c.auto = false;
+            c.goal = { x: node.x, y: node.y, z: node.z || 0, dist: Math.max(c.minDist, Math.min(c.dist, c.fitDist * 0.5)) };
+            this._lastChange = performance.now();
+        }
+
+        _zoom3(factor) {
+            const c = this.cam3;
+            c.auto = false;
+            c.goal = null;
+            c.dist = Math.max(c.minDist, Math.min(c.maxDist, c.dist / factor));
+            this._lastChange = performance.now();
+        }
+
+        _step3(dt, spinning) {
+            const c = this.cam3;
+            if (spinning) c.yaw += dt * 0.22;
+            // While the layout is still settling, keep the whole graph in view (until the user takes the camera).
+            if (c.auto && this.simEnergy > 0.02 && this._frameCount % 10 === 0) this._fit3(true);
+            if (c.goal) {
+                const k = 1 - Math.exp(-9 * dt);
+                c.tx += (c.goal.x - c.tx) * k;
+                c.ty += (c.goal.y - c.ty) * k;
+                c.tz += (c.goal.z - c.tz) * k;
+                c.dist += (c.goal.dist - c.dist) * k;
+                if (Math.abs(c.goal.dist - c.dist) < 0.6 && Math.abs(c.goal.x - c.tx) + Math.abs(c.goal.y - c.ty) + Math.abs(c.goal.z - c.tz) < 0.6) {
+                    c.goal = null;
+                }
+            }
+        }
+
+        _drag3(sx, sy) {
+            const n = this.draggingNode;
+            const p = this._p3 && this._p3.get(n.node_key);
+            if (!p) return;
+            if (!this.dragMoved) {
+                if (Math.hypot(sx - this.dragStart.x, sy - this.dragStart.y) < 3) return;
+                this.dragMoved = true;
+                this.dragLast = { x: this.dragStart.x, y: this.dragStart.y };
+            }
+            const move = this._unrotate3((sx - this.dragLast.x) / p.k, (sy - this.dragLast.y) / p.k);
+            this.dragLast = { x: sx, y: sy };
+            n.x += move.x; n.y += move.y; n.z = (n.z || 0) + move.z;
+            n.pinned = true;
+            n.pin3 = true;
+            if (this.layout === 'force') this.simEnergy = Math.max(this.simEnergy, 0.35);
+        }
+
+        _orbit3(sx, sy) {
+            const o = this.orbit;
+            const c = this.cam3;
+            if (!this.dragMoved) {
+                if (Math.hypot(sx - o.sx, sy - o.sy) < 3) return;
+                this.dragMoved = true;
+                o.lx = o.sx; o.ly = o.sy;
+            }
+            c.auto = false;
+            c.goal = null;
+            if (o.shift) {
+                const scale = (this._focal3 || 600) / c.dist;
+                const move = this._unrotate3(-(sx - o.lx) / scale, -(sy - o.ly) / scale);
+                c.tx += move.x; c.ty += move.y; c.tz += move.z;
+                o.lx = sx; o.ly = sy;
+            } else {
+                c.yaw = o.yaw - (sx - o.sx) * 0.008;
+                c.pitch = Math.max(-1.5, Math.min(1.5, o.pitch + (sy - o.sy) * 0.008));
+            }
+        }
+
+        _draw3D(ts) {
+            const ctx = this.ctx;
+            ctx.save();
+            ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+            const bgGrad = ctx.createRadialGradient(this.width * 0.5, this.height * 0.45, 40, this.width * 0.5, this.height * 0.5, Math.max(this.width, this.height) * 0.85);
+            bgGrad.addColorStop(0, '#18181A');
+            bgGrad.addColorStop(1, '#121214');
+            ctx.fillStyle = bgGrad;
+            ctx.fillRect(0, 0, this.width, this.height);
+
+            const vis = this._visibleNodes();
+            this._ensureZ(false);
+            this._project3(vis);
+            const visMap = new Map();
+            vis.forEach((n) => visMap.set(n.node_key, n));
+            const order = vis.slice().sort((a, b) => this._p3.get(b.node_key).d - this._p3.get(a.node_key).d);
+            this._order3 = order;
+
+            const focusKey = this.hoveredKey || this.selectedKey;
+            const focusSet = focusKey ? this._neighborsOf(focusKey) : null;
+            let searchMatches = new Set();
+            if (this.searchQuery) {
+                if (!this._matchCache || this._matchCache.query !== this.searchQuery) {
+                    vis.forEach((n) => { if (nodeSearchBlob(n).indexOf(this.searchQuery) >= 0) searchMatches.add(n.node_key); });
+                    this._matchCache = { query: this.searchQuery, keys: searchMatches };
+                }
+                searchMatches = this._matchCache.keys;
+            }
+            this._packets = 0;
+
+            const c = this.cam3;
+            const radius = c.fitDist / 3;
+            const nearD = c.dist - radius;
+            const spanD = Math.max(1, radius * 2);
+            const fade = (d) => Math.max(0.3, Math.min(1, 1.15 - ((d - nearD) / spanD) * 0.75));
+            const dense = this.edges.length > 42;
+            const big = vis.length > 150;
+
+            // 1. Edges, far ones first; the ones touching the focus or active work on top
+            const items = [];
+            this.edges.forEach((e) => {
+                const s = visMap.get(e.source_key);
+                const t = visMap.get(e.target_key);
+                if (!s || !t) return;
+                const ps = this._p3.get(s.node_key);
+                const pt = this._p3.get(t.node_key);
+                const isHot = !!focusSet && (e.source_key === focusKey || e.target_key === focusKey);
+                const isActive = s.status === 'running' || t.status === 'running' || t.status === 'pending';
+                items.push({ e: e, s: s, t: t, ps: ps, pt: pt, d: (ps.d + pt.d) / 2, hot: isHot, active: isActive });
+            });
+            items.sort((a, b) => ((a.hot || a.active) - (b.hot || b.active)) || (b.d - a.d));
+            items.forEach((item) => {
+                const dimmed = (!!focusSet && !item.hot) || (this.searchQuery && !searchMatches.has(item.e.source_key) && !searchMatches.has(item.e.target_key));
+                this._drawEdge3(ctx, item, { dimmed: !!dimmed, fade: fade(item.d), ts: ts, fast: dense });
+            });
+
+            // 2. Nodes, far to near; the hovered and the selected one last so their labels are never covered
+            const rank = (n) => (n.node_key === this.selectedKey ? 2 : (n.node_key === this.hoveredKey ? 1 : 0));
+            const drawOrder = order.slice().sort((a, b) => rank(a) - rank(b) || 0);
+            // Array.sort is stable: equal ranks keep the far-to-near order from above.
+            const zoom0 = this.cam.zoom;
+            drawOrder.forEach((n) => {
+                const p = this._p3.get(n.node_key);
+                const box = this._nodeBox(n);
+                const reach = (box.shape === 'card' ? box.w / 2 : box.r) * p.ke + 40;
+                if (p.x < -reach || p.x > this.width + reach || p.y < -reach || p.y > this.height + reach) return;
+                const isSelected = n.node_key === this.selectedKey;
+                const isHovered = n.node_key === this.hoveredKey;
+                const isNear = !!focusSet && focusSet.has(n.node_key) && !isSelected && !isHovered;
+                const isMatch = this.searchQuery ? searchMatches.has(n.node_key) : false;
+                const dimmed = (focusSet && !focusSet.has(n.node_key)) || (this.searchQuery && !isMatch);
+                const running = n.status === 'running' || n.status === 'pending';
+                if (big && p.ke < 0.4 && !isSelected && !isHovered && !isNear && !isMatch && !running && n.kind !== 'session') {
+                    ctx.globalAlpha = dimmed ? 0.16 : 0.9 * fade(p.d);
+                    ctx.fillStyle = nodeColor(n);
+                    ctx.beginPath();
+                    ctx.arc(p.x, p.y, Math.max(1.6, (box.shape === 'card' ? box.h / 2 : box.r) * p.ke * 0.8), 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.globalAlpha = 1;
+                    return;
+                }
+                let proxy = p.proxy;
+                if (!proxy || p.node !== n) { proxy = Object.create(n); p.proxy = proxy; p.node = n; }
+                proxy.x = 0;
+                proxy.y = 0;
+                ctx.save();
+                ctx.translate(p.x, p.y);
+                ctx.scale(p.ke, p.ke);
+                this.cam.zoom = Math.max(0.05, p.ke * 0.9);   // label and detail thresholds follow the distance
+                this._drawNode(ctx, proxy, { isSelected: isSelected, isHovered: isHovered, isNear: isNear, isMatch: isMatch, dimmed: dimmed, ts: ts, isLargeGraph: vis.length > 42 });
+                ctx.restore();
+            });
+            this.cam.zoom = zoom0;
+
+            // 3. A small axis gizmo, so the orientation is readable after turning
+            const gx = 38; const gy = 74; const gl = 18;
+            const r = this._rot3;
+            [['x', [1, 0, 0], '#f07171'], ['y', [0, 1, 0], '#34d399'], ['z', [0, 0, 1], '#5cb8f5']].forEach((axis) => {
+                const v = axis[1];
+                const x1 = v[0] * r.cy + v[2] * r.sy;
+                const z1 = -v[0] * r.sy + v[2] * r.cy;
+                const y2 = v[1] * r.cp - z1 * r.sp;
+                ctx.strokeStyle = axis[2]; ctx.fillStyle = axis[2]; ctx.lineWidth = 1.6; ctx.globalAlpha = 0.85;
+                ctx.beginPath(); ctx.moveTo(gx, gy); ctx.lineTo(gx + x1 * gl, gy + y2 * gl); ctx.stroke();
+                ctx.font = '9px monospace'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+                ctx.fillText(axis[0], gx + x1 * (gl + 7), gy + y2 * (gl + 7));
+            });
+            ctx.globalAlpha = 1;
+            ctx.restore();
+        }
+
+        // One edge in screen space between the two projected nodes. Same colours, dashes, arrows, packets and
+        // labels as the flat view; the line fades with its distance.
+        _drawEdge3(ctx, item, opts) {
+            const s = item.s; const t = item.t; const edge = item.e;
+            const a = item.ps; const b = item.pt;
+            const dx = b.x - a.x; const dy = b.y - a.y;
+            const len = Math.sqrt(dx * dx + dy * dy);
+            const ra = this._r3(s) * a.ke + 2;
+            const rb = this._r3(t) * b.ke + 5;
+            if (len <= ra + rb + 1) return;
+            const ux = dx / len; const uy = dy / len;
+            const sx = a.x + ux * ra; const sy = a.y + uy * ra;
+            const tx = b.x - ux * rb; const ty = b.y - uy * rb;
+            const bend = Math.min(18, len * 0.065);
+            const cx = (sx + tx) / 2 - uy * bend; const cy = (sy + ty) / 2 + ux * bend;
+            const isActive = item.active;
+            const isCustom = edge.relation === 'custom_link';
+            const isFeedback = edge.relation === 'fed_into' || edge.relation === 'next_turn';
+            const ke = (a.ke + b.ke) / 2;
+
+            ctx.save();
+            ctx.globalAlpha = (opts.dimmed ? 0.12 : (item.hot ? 0.98 : (isActive ? 0.94 : (isFeedback ? 0.36 : 0.52)))) * (item.hot ? 1 : opts.fade);
+            if (isCustom) ctx.strokeStyle = '#f08fc0';
+            else if (isActive) ctx.strokeStyle = '#22d3ee';
+            else if (edge.relation === 'fed_job') ctx.strokeStyle = '#34d399';
+            else if (item.hot || !opts.fast) {
+                const grad = ctx.createLinearGradient(sx, sy, tx, ty);
+                grad.addColorStop(0, nodeColor(s) + (item.hot ? '' : 'cc'));
+                grad.addColorStop(1, nodeColor(t) + (item.hot ? '' : 'ee'));
+                ctx.strokeStyle = grad;
+            } else ctx.strokeStyle = nodeColor(t) + 'cc';
+            ctx.lineWidth = Math.max(0.6, (item.hot ? 2.2 : (isActive ? 2.0 : (isFeedback ? 1.15 : 1.35))) * Math.min(1.5, Math.max(0.6, ke)));
+            if (isCustom || isFeedback || edge.relation === 'attached_context') ctx.setLineDash([5, 4]);
+            ctx.beginPath();
+            ctx.moveTo(sx, sy);
+            ctx.quadraticCurveTo(cx, cy, tx, ty);
+            ctx.stroke();
+            ctx.setLineDash([]);
+
+            if (item.hot || isActive || ke >= 0.6) {
+                const angle = Math.atan2(ty - cy, tx - cx);
+                const head = (item.hot ? 7.5 : 5.5) * Math.min(1.4, Math.max(0.7, ke));
+                ctx.fillStyle = isCustom ? '#f08fc0' : (isActive ? '#22d3ee' : (edge.relation === 'fed_job' ? '#34d399' : nodeColor(t)));
+                ctx.beginPath();
+                ctx.moveTo(tx, ty);
+                ctx.lineTo(tx - head * Math.cos(angle - Math.PI / 6.5), ty - head * Math.sin(angle - Math.PI / 6.5));
+                ctx.lineTo(tx - head * Math.cos(angle + Math.PI / 6.5), ty - head * Math.sin(angle + Math.PI / 6.5));
+                ctx.closePath();
+                ctx.fill();
+            }
+            if (isActive && !opts.dimmed && !REDUCED_MOTION && this._packets < MAX_PACKETS) {
+                this._packets += 1;
+                const q = ((opts.ts || 0) * PACKET_RATE) % 1;
+                const inv = 1 - q;
+                ctx.fillStyle = '#22d3ee';
+                ctx.fillRect(inv * inv * sx + 2 * inv * q * cx + q * q * tx - 2, inv * inv * sy + 2 * inv * q * cy + q * q * ty - 2, 4, 4);
+            }
+            if (item.hot && edge.label && !opts.dimmed) {
+                ctx.font = '500 8.5px "IBM Plex Mono", ui-monospace, monospace';
+                const text = truncateText(ctx, String(edge.label).toUpperCase(), 92);
+                const lx = 0.25 * sx + 0.5 * cx + 0.25 * tx;
+                const ly = 0.25 * sy + 0.5 * cy + 0.25 * ty;
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.lineWidth = 3.4;
+                ctx.strokeStyle = 'rgba(29, 40, 50, 0.96)';
+                ctx.strokeText(text, lx, ly);
+                ctx.fillStyle = '#F5F8FA';
+                ctx.fillText(text, lx, ly);
+            }
+            ctx.restore();
+        }
+
         _zoomAt(sx, sy, factor) {
+            if (this.mode3d) { this._zoom3(factor); return; }
             this.cam.lerping = false;
             const prevZoom = this.cam.zoom;
             const nextZoom = Math.max(0.04, Math.min(3.0, prevZoom * factor));

@@ -750,6 +750,8 @@
         },
 
         cleanup() {
+            this._welcomeObserver?.disconnect();
+            this._inspectorObserver?.disconnect();
             this._restoreSequence = false;
             this._autoCollapsedFor2D = false;
             this._stopModelPlayback();
@@ -782,14 +784,14 @@
         _buildShellHTML(views, projects, sidebarWidth) {
             const ic = this.icons;
             return `
-            <div class="molecular-visualizer-container mol-vis-shell mv-workbench" id="mv-workbench">
+            <div class="molecular-visualizer-container mol-vis-shell mv-workbench mv-welcome" id="mv-workbench">
                 <!-- TOP COMMAND BAR -->
                 <header class="mv-topbar" role="toolbar" aria-label="3D Visualizer Toolbar">
                     <div class="mv-topbar-group">
-                        <button type="button" class="mv-btn mv-btn-primary" id="mol-vis-hud-add-file" title="Add or load structure from Project, PC, or RCSB PDB">+ Structure</button>
+                        <button type="button" class="mv-btn mv-btn-primary" id="mol-vis-hud-add-file" title="Add or load structure from Project, PC, or RCSB PDB">+ Add file</button>
                         <input type="file" id="mol-vis-add-structure-input" accept=".pdb,.ent,.cif,.mmcif,.sdf,.mol,.mol2" multiple style="display:none;">
                         <div class="mv-struct-badge" id="mv-struct-badge" title="Active structure">
-                            <span class="mv-struct-name" id="mol-vis-file-info">No structure loaded</span>
+                            <span class="mv-struct-name" id="mol-vis-file-info">No file selected</span>
                             <span class="mv-struct-meta" id="mv-struct-meta"></span>
                         </div>
                     </div>
@@ -907,7 +909,7 @@
 
                         <button type="button" class="mv-btn" id="mv-native-molstar-btn" title="Toggle Mol*'s full native power-user panels">Mol*</button>
                         <button type="button" class="mv-btn mv-btn-icon" id="mv-shortcuts-btn" aria-label="Viewer controls and shortcuts" title="Viewer controls and shortcuts (?)">?</button>
-                        <button type="button" class="mv-btn mv-btn-icon active" id="mv-toggle-inspector-btn" aria-controls="mol-vis-sidebar" aria-label="Toggle inspector" title="Show / hide right inspector panel">${ic.panelRight}</button>
+                        <button type="button" class="mv-btn mv-btn-icon active" id="mv-toggle-inspector-btn" aria-controls="mol-vis-sidebar" aria-label="Toggle inspector" title="Show / hide right inspector panel">${ic.panelRight}<span>Panels</span></button>
                     </div>
                 </header>
 
@@ -988,23 +990,30 @@
                                 <!-- EMPTY STATE -->
                                 <div id="mol-vis-empty" class="mv-empty-overlay">
                                     <div class="mv-empty-card">
-                                        <div class="mv-empty-icon">
-                                            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                                                <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/>
-                                                <polyline points="3.27 6.96 12 12.01 20.73 6.96"/>
-                                                <line x1="12" y1="22.08" x2="12" y2="12"/>
+                                        <div class="mv-welcome-title">
+                                            <svg width="32" height="32" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true">
+                                                <path d="M16 2 29 9.5V23L16 30 3 23V9.5ZM3 9.5 16 17 29 9.5M16 17V30"/>
                                             </svg>
+                                            <h3>Open a structure</h3>
                                         </div>
-                                        <h3>Open a structure</h3>
-                                        <p>Drop a file here, browse your project, or open a structure by its PDB ID.</p>
-                                        <div class="mv-file-types" aria-label="Supported formats">PDB · ENT · CIF · mmCIF · SDF · MOL · MOL2</div>
+                                        <p>Drop files here to compare them in one scene, or choose a source.</p>
                                         <div class="mv-empty-actions">
-                                            <button type="button" class="mv-btn mv-btn-primary" id="mol-vis-empty-project-btn">Browse project</button>
-                                            <button type="button" class="mv-btn" id="mol-vis-empty-pc-btn">Local files</button>
-                                            <button type="button" class="mv-btn" id="mol-vis-empty-pdb-btn">RCSB PDB ID</button>
+                                            <button type="button" class="mv-btn" id="mol-vis-empty-pc-btn" aria-label="Local files">
+                                                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4"/></svg>
+                                                <span>Local files<small>Choose one or more files</small></span>
+                                            </button>
+                                            <button type="button" class="mv-btn" id="mol-vis-empty-project-btn" aria-label="Browse project">
+                                                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5a2 2 0 0 1 2-2h5l3 4h6a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2ZM3 9h18"/></svg>
+                                                <span>Browse project<small>Uploads and job results</small></span>
+                                            </button>
+                                            <button type="button" class="mv-btn" id="mol-vis-empty-pdb-btn" aria-label="RCSB PDB ID">
+                                                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+                                                <span>RCSB PDB ID<small>Look up a structure</small></span>
+                                            </button>
                                         </div>
+                                        <div class="mv-file-types" aria-label="Supported formats">PDB · ENT · CIF · mmCIF · SDF · MOL · MOL2</div>
                                         <div class="mv-empty-examples">
-                                            <span>Try an example</span>
+                                            <span>Examples</span>
                                             <button type="button" class="mv-btn mv-btn-sm" data-mv-quick-pdb="1CRN">1CRN</button>
                                             <button type="button" class="mv-btn mv-btn-sm" data-mv-quick-pdb="1UBQ">1UBQ</button>
                                             <button type="button" class="mv-btn mv-btn-sm" data-mv-quick-pdb="4HHB">4HHB</button>
@@ -1058,7 +1067,7 @@
                         <section class="mv-seq-dock" id="mv-seq-dock" hidden aria-label="Interactive Sequence Bar">
                             <div class="mv-seq-dock-head">
                                 <div class="mv-seq-dock-group">
-                                    <span style="font-family:var(--font-mono);font-size:9.5px;font-weight:700;color:#34d399;text-transform:uppercase;letter-spacing:0.08em;">Sequence</span>
+                                    <span class="mv-sequence-label">Sequence</span>
                                     <select id="mv-seq-chain-filter" class="mv-select" style="width:auto;height:22px;padding:0 6px;font-size:10px;">
                                         <option value="all">All Chains</option>
                                     </select>
@@ -1097,27 +1106,31 @@
                     <!-- RIGHT 5-TAB INSPECTOR -->
                     <aside class="mol-vis-sidebar mv-inspector" id="mol-vis-sidebar" style="width:${sidebarWidth}px;flex:0 0 ${sidebarWidth}px;">
                         <nav class="mv-inspector-tabs" role="tablist" aria-label="Inspector sections">
-                            <button type="button" class="mv-tab-btn active" data-mv-tab="scene" role="tab" aria-selected="true">Scene <span class="mv-tab-badge" id="mv-badge-scene"></span></button>
-                            <button type="button" class="mv-tab-btn" data-mv-tab="style" role="tab" aria-selected="false">Style</button>
-                            <button type="button" class="mv-tab-btn" data-mv-tab="inspect" role="tab" aria-selected="false">Inspect <span class="mv-tab-badge" id="mv-badge-inspect"></span></button>
-                            <button type="button" class="mv-tab-btn" data-mv-tab="ligand" role="tab" aria-selected="false">2D Map <span class="mv-tab-badge" id="mv-badge-ligand"></span></button>
-                            <button type="button" class="mv-tab-btn" data-mv-tab="analysis" role="tab" aria-selected="false">Analysis</button>
+                            <button type="button" class="mv-tab-btn active" data-mv-tab="scene" role="tab" aria-selected="true"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 7l10-5 10 5-10 5z M2 12l10 5 10-5 M2 17l10 5 10-5"/></svg>Scene <span class="mv-tab-badge" id="mv-badge-scene"></span></button>
+                            <button type="button" class="mv-tab-btn" data-mv-tab="style" role="tab" aria-selected="false"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h5m4 0h9M3 18h10m4 0h4M8 3h4v6H8zM13 15h4v6h-4z"/></svg>Style</button>
+                            <button type="button" class="mv-tab-btn" data-mv-tab="inspect" role="tab" aria-selected="false"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6"/></svg>Inspect <span class="mv-tab-badge" id="mv-badge-inspect"></span></button>
+                            <button type="button" class="mv-tab-btn" data-mv-tab="ligand" role="tab" aria-selected="false"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7l8-5 8 5v10l-8 5-8-5zM8 9v6m4 3 5-3"/></svg>2D Map <span class="mv-tab-badge" id="mv-badge-ligand"></span></button>
+                            <button type="button" class="mv-tab-btn" data-mv-tab="analysis" role="tab" aria-selected="false"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 3v18h18M8 16v-5m5 5V6m5 10V9"/></svg>Analysis</button>
                         </nav>
 
+                        <label class="mv-target-bar" hidden>
+                            File of interest
+                            <select class="mv-select" id="mv-edit-file" title="Choose the file for Style and 2D Map"></select>
+                        </label>
                         <div class="mv-inspector-body">
                             <!-- TAB 1: SCENE -->
                             <div class="mv-tab-pane" data-mv-pane="scene">
                                 <div class="mv-card">
                                     <div class="mv-card-head">
-                                        <span class="mv-card-title">Scene Objects <span id="mol-vis-scene-count" style="color:#34d399;"></span></span>
+                                        <span class="mv-card-title">Scene files <span id="mol-vis-scene-count" style="color:#34d399;"></span></span>
                                         <div style="display:flex;gap:4px;">
                                             <button type="button" class="mv-btn mv-btn-sm mv-btn-primary" id="mol-vis-scene-add-project-btn">+ Project</button>
-                                            <button type="button" class="mv-btn mv-btn-sm" id="mol-vis-scene-add-btn">+ PC</button>
+                                            <button type="button" class="mv-btn mv-btn-sm" id="mol-vis-scene-add-btn">+ Files</button>
                                         </div>
                                     </div>
                                     <div class="mv-card-body">
                                         <div id="mol-vis-scene-tree" style="display:flex;flex-direction:column;gap:6px;">
-                                            <div class="mv-note">No structures loaded. Click <strong>+ Structure</strong> or drop files onto the viewport.</div>
+                                            <div class="mv-note">No structures loaded. Click <strong>+ Add file</strong> or drop files onto the viewport.</div>
                                         </div>
                                         <div id="mol-vis-scene-bulk-actions" style="display:none;grid-template-columns:1fr 1fr;gap:6px;margin-top:2px;">
                                             <button type="button" class="mv-btn mv-btn-sm" id="mol-vis-scene-fit-all-btn">Fit All</button>
@@ -1176,7 +1189,7 @@
 
                                 <div class="mv-card">
                                     <div class="mv-card-head">
-                                        <span class="mv-card-title">Quick Project Loader</span>
+                                        <span class="mv-card-title">Project files</span>
                                         <div style="display:flex;gap:3px;">
                                             <button type="button" id="source-jobs-btn" class="mv-btn mv-btn-sm source-toggle-btn active">Jobs</button>
                                             <button type="button" id="source-uploads-btn" class="mv-btn mv-btn-sm source-toggle-btn">Uploads</button>
@@ -1229,7 +1242,7 @@
                             <!-- TAB 2: STYLE -->
                             <div class="mv-tab-pane" data-mv-pane="style" hidden>
                                 <div class="mv-card">
-                                    <div class="mv-card-head"><span class="mv-card-title">Representations &amp; Coloring</span></div>
+                                    <div class="mv-card-head"><span class="mv-card-title">Appearance</span></div>
                                     <div class="mv-card-body" id="mol-vis-appearance-body">
                                         ${views.renderMolVisAppearanceControls()}
                                     </div>
@@ -1631,21 +1644,42 @@
                 btn.addEventListener('click', () => this.switchAnalysisSubtab(btn.dataset.mvAnTab));
             });
 
+            // The empty workspace keeps the source picker and session import accessible.
+            const empty = root.querySelector('#mol-vis-empty');
+            const syncWelcome = () => root.classList.toggle('mv-welcome',
+                !!empty && !empty.hidden && empty.style.display !== 'none' && !this._splitCompareOn);
+            const welcomeObserver = new MutationObserver(syncWelcome);
+            welcomeObserver.observe(empty, {attributes:true, attributeFilter:['style','hidden']});
+            this._welcomeObserver = welcomeObserver;
+            syncWelcome();
             // --- Collapse Right Inspector ---
             const toggleInspBtn = document.getElementById('mv-toggle-inspector-btn');
             const inspector = document.getElementById('mol-vis-sidebar');
             const resizeHandle = document.getElementById('mol-vis-resize-handle');
             // Allow space for the canvas when notices or small screens reduce the stage.
-            if (root.clientWidth <= 820 && root.clientHeight < 500) {
+            if (root.clientWidth <= 820 && root.clientHeight < 620) {
                 inspector.classList.add('is-collapsed');
                 if (resizeHandle) resizeHandle.hidden = true;
                 toggleInspBtn?.classList.remove('active');
             }
-            const syncInspector = () => toggleInspBtn?.setAttribute('aria-expanded',
-                String(!inspector.classList.contains('is-collapsed')));
+            const syncInspector = () => {
+                const shown = !root.classList.contains('mv-welcome') && !inspector.classList.contains('is-collapsed');
+                toggleInspBtn?.setAttribute('aria-expanded', String(shown));
+                toggleInspBtn?.classList.toggle('active', shown);
+            };
             syncInspector();
-            new MutationObserver(syncInspector).observe(inspector, { attributes: true, attributeFilter: ['class'] });
+            this._inspectorObserver = new MutationObserver(syncInspector);
+            for (const element of [root, inspector]) {
+                this._inspectorObserver.observe(element, {attributes:true, attributeFilter:['class']});
+            }
             toggleInspBtn?.addEventListener('click', () => {
+                if (root.classList.contains('mv-welcome')) {
+                    root.classList.remove('mv-welcome');
+                    inspector.classList.remove('is-collapsed');
+                    toggleInspBtn.classList.add('active');
+                    if (resizeHandle) resizeHandle.hidden = false;
+                    return;
+                }
                 const collapsed = inspector.classList.toggle('is-collapsed');
                 if (resizeHandle) resizeHandle.hidden = collapsed;
                 toggleInspBtn.classList.toggle('active', !collapsed);
@@ -2254,11 +2288,11 @@
                 if (document.getElementById('mv-workbench')) this._refreshModelBar();
             }, 450);
 
-            // Auto-open bottom sequence dock when structure has polymer residues
+            // Leave room to manipulate the structure on shorter screens.
             const chains = views.buildMolVisSequenceData();
-            if (chains && chains.length > 0) {
-                this.toggleSequenceDock(true);
-            }
+            const workbench = document.getElementById('mv-workbench');
+            const compact = workbench.clientWidth <= 820;
+            this.toggleSequenceDock(!!chains?.length && workbench.clientHeight >= (compact ? 780 : 480));
 
             // Update tab count badges
             this._updateTabBadges();
@@ -2271,7 +2305,27 @@
             if (entry) {
                 const row = document.querySelector('[data-scene-row="' + CSS.escape(entry.id) + '"]');
                 const style = row?.querySelector('[data-scene-style]');
-                if (style && entry.style) style.value = entry.style;
+                if (!row) return;
+                const layers = this._views.molecularVisualizerState.displayLayers;
+                const enabled = this._views.molVisLayerOrder.filter(k => layers?.[k]?.on);
+                const first = layers?.[enabled[0]];
+                if (style) {
+                    style.querySelector('[data-summary]')?.remove();
+                    if (enabled.length === 1) style.value = enabled[0] === 'stick' ? 'ball-and-stick' : enabled[0];
+                    else {
+                        const summary = new Option(enabled.length ? enabled.length + ' layers' : 'No layers', '', false, true);
+                        summary.disabled = true;
+                        summary.dataset.summary = '';
+                        style.prepend(summary);
+                        style.value = '';
+                    }
+                }
+                if (first) {
+                    const pct = Math.round((first.opacity ?? 1) * 100);
+                    row.querySelector('[data-scene-op]').value = pct;
+                    row.querySelector('[data-scene-opval]').textContent = pct + '%';
+                    row.querySelector('[data-scene-color]').value = first.color || this._views.molVisDefaultLayerColors[enabled[0]];
+                }
             }
         },
 
@@ -2676,6 +2730,7 @@
             if (meta && !entry.isPrimary) meta.textContent = 'Overlay';
             const badge = document.getElementById('mv-struct-badge');
             if (badge) badge.title = 'Editing ' + label;
+            this._syncTopbarPresetHighlight();
             this.renderColorLegend();
         },
 
@@ -2692,12 +2747,18 @@
                 views.syncMolVisEditTarget();
                 this.syncSceneBadge();
             }
+            const picker = document.getElementById('mv-edit-file');
+            if (picker) {
+                picker.parentElement.hidden = entries.length < 2;
+                picker.replaceChildren(...entries.map((entry, index) =>
+                    new Option((index + 1) + ' · ' + entry.label, entry.id, false, entry.id === v.getActiveEntryId())));
+            }
             if (countEl) countEl.textContent = entries.length ? `(${entries.length})` : '';
             if (bulkEl) bulkEl.style.display = entries.length > 1 ? 'grid' : 'none';
             this._updateTabBadges();
 
             if (!entries.length) {
-                tree.innerHTML = '<div class="mv-note">No structures loaded. Click <strong>+ Structure</strong> or drop files onto the viewport.</div>';
+                tree.innerHTML = '<div class="mv-note">No structures loaded. Click <strong>+ Add file</strong> or drop files onto the viewport.</div>';
                 return;
             }
 
@@ -2706,7 +2767,9 @@
                 ['ball-and-stick', 'Ball & Stick'], ['spacefill', 'Spacefill'], ['line', 'Lines'], ['backbone', 'Backbone']
             ];
 
-            tree.innerHTML = entries.map((e, idx) => {
+            const hint = entries.length > 1
+                ? '<div class="mv-note">Check one file for Style and 2D Map. Use the eye to show or hide it.</div>' : '';
+            tree.innerHTML = hint + entries.map((e, idx) => {
                 const opPct = Math.round((typeof e.opacity === 'number' ? e.opacity : 1) * 100);
                 const swatchColor = e.color || (e.isPrimary
                     ? (views.molVisDefaultLayerColors.cartoon || '#3b82f6')
@@ -2722,7 +2785,7 @@
                 return `
                     <div class="mv-scene-item${e.id === activeId ? ' is-active' : ''}" data-scene-row="${esc(e.id)}">
                         <div class="mv-scene-item-top">
-                            <input type="checkbox" data-scene-vis="${esc(e.id)}" ${e.visible !== false ? 'checked' : ''} aria-label="Show ${esc(e.label)}" title="Show / hide">
+                            <input type="checkbox" data-scene-target="${esc(e.id)}" ${e.id === activeId ? 'checked' : ''} aria-label="File of interest ${idx + 1} · ${esc(e.label)}" title="Use for Style and 2D Map">
                             <div style="min-width:0;">
                                 <button type="button" class="mv-scene-item-name" aria-pressed="${e.id === activeId}" title="Edit ${esc(e.label)}">${esc(e.label)}</button>
                                 <div class="mv-scene-item-sub">
@@ -2731,6 +2794,10 @@
                                 </div>
                             </div>
                             <div style="display:flex;gap:3px;">
+                                <label class="mv-eye" title="Show or hide file">
+                                    <input type="checkbox" data-scene-vis="${esc(e.id)}" ${e.visible !== false ? 'checked' : ''} aria-label="Show ${esc(e.label)}">
+                                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12Q12 -3 22 12Q12 27 2 12Z"/><circle cx="12" cy="12" r="3"/><path class="mv-eye-slash" d="M3 3L21 21"/></svg>
+                                </label>
                                 ${e.isPrimary ? '' : `<button type="button" class="mv-btn mv-btn-sm mv-btn-primary" data-scene-align="${esc(e.id)}" title="Superpose onto Primary via Kabsch Cα alignment">Align</button>`}
                                 <button type="button" class="mv-btn mv-btn-sm" data-scene-focus="${esc(e.id)}" aria-label="Fit ${esc(e.label)}" title="Zoom to structure">Fit</button>
                                 ${e.isPrimary ? '' : `<button type="button" class="mv-btn mv-btn-sm mv-btn-danger" data-scene-remove="${esc(e.id)}" aria-label="Remove ${esc(e.label)}" title="Remove">×</button>`}
@@ -2739,12 +2806,13 @@
                         <div class="mv-scene-controls">
                             <input type="color" class="mv-color-swatch" data-scene-color="${esc(e.id)}" value="${esc(swatchColor)}" title="Structure color">
                             <select class="mv-select" data-scene-style="${esc(e.id)}" style="padding:3px 6px;font-size:10px;">${optsHtml}</select>
-                            <input type="range" data-scene-op="${esc(e.id)}" min="10" max="100" value="${opPct}" style="height:3px;accent-color:#10b981;">
+                            <input type="range" data-scene-op="${esc(e.id)}" min="0" max="100" value="${opPct}" style="height:3px;accent-color:#10b981;">
                             <span data-scene-opval="${esc(e.id)}" style="font-family:var(--font-mono);font-size:9px;color:var(--mv-muted);text-align:right;">${opPct}%</span>
                         </div>
                     </div>`;
             }).join('');
 
+            if (entries.length) this.onAppearanceChanged();
             // Wire Kabsch Align buttons (other scene buttons are already delegated on #mol-vis-scene-tree)
             tree.querySelectorAll('[data-scene-align]').forEach((btn) => {
                 btn.addEventListener('click', () => this.alignOverlayToPrimary(btn.dataset.sceneAlign, btn));

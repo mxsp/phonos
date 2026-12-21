@@ -24,7 +24,10 @@ from __future__ import annotations
 
 import base64
 import json
+import math
+import random
 import re
+from datetime import datetime, timezone
 import urllib.error
 import urllib.request
 
@@ -40,6 +43,9 @@ VIEW_PROP_CHARS = 240     # longer properties are sent when a node is opened
 IN_CHUNK = 800            # values per IN (...) list
 MAX_UPSERT = 500
 MAX_PROPS_CHARS = 8000
+LOG_MAX_PER_SCOPE = 200_000  # change-log rows kept per graph; older ones are trimmed now and then
+LOG_PROPS_CHARS = 1500       # before/after text kept per change
+HEAT_HALF_LIFE_H = 72.0      # a node's heat halves every three days without a change
 NEO4J_LABEL = "phonos_agent.neo4j_password"
 NEO4J_TIMEOUT_S = 15
 
@@ -98,9 +104,33 @@ def _props(value) -> str:
     return text
 
 
+def _parse_ts(value) -> datetime | None:
+    if not value:
+        return None
+    if isinstance(value, datetime):
+        stamp = value
+    else:
+        try:
+            stamp = datetime.fromisoformat(str(value).strip().replace(" ", "T").replace("Z", "+00:00")[:32])
+        except ValueError:
+            return None
+    return stamp if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc)
+
+
+def heat(last_touched, touch_count, *, now: datetime | None = None) -> float:
+    """0..1: how much a node has been worked on lately (recent and repeated changes count most)."""
+    stamp = _parse_ts(last_touched)
+    if stamp is None:
+        return 0.0
+    hours = max(0.0, ((now or datetime.now(timezone.utc)) - stamp).total_seconds() / 3600.0)
+    decay = 0.5 ** (hours / HEAT_HALF_LIFE_H)
+    weight = 0.55 + 0.15 * math.log2(1 + max(0, int(touch_count or 0)))
+    return round(min(1.0, decay * weight), 3)
+
+
 def _node_out(row) -> dict:
     item = jsonable(as_dict(row) or {})
-    return {
+    out = {
         "key": item.get("node_key"),
         "label": item.get("label"),
         "name": item.get("name") or item.get("node_key"),
@@ -108,6 +138,15 @@ def _node_out(row) -> dict:
         "source": item.get("source") or "",
         "updated_at": item.get("updated_at"),
     }
+    if item.get("first_source"):
+        out["first_source"] = item["first_source"]
+    if item.get("last_touched_at"):
+        out["last_touched_at"] = item["last_touched_at"]
+        out["touches"] = int(item.get("touch_count") or 0)
+        out["heat"] = heat(item["last_touched_at"], item.get("touch_count"))
+    if isinstance(out["props"], dict) and out["props"].get("status") == "proposed":
+        out["proposed"] = True
+    return out
 
 
 def _edge_out(row) -> dict:
@@ -226,6 +265,62 @@ def resolve(db, scope: str, key: str) -> str:
     return (as_dict(row) or {}).get("node_key") or key
 
 
+def _clip(value) -> str | None:
+    if value in (None, "", {}, "{}"):
+        return None
+    text = value if isinstance(value, str) else json.dumps(jsonable(value), ensure_ascii=False, default=str)
+    return text[:LOG_PROPS_CHARS]
+
+
+def _diff(before: dict, after: dict) -> tuple[dict, dict]:
+    """Only the properties that changed: (old values, new values)."""
+    keys = [k for k in set(before) | set(after) if before.get(k) != after.get(k)]
+    return {k: before.get(k) for k in keys if k in before}, {k: after.get(k) for k in keys if k in after}
+
+
+def _write_log(db, scope: str, rows: list[dict], *, source: str = "", chat_id: int | None = None) -> None:
+    """Append changes to ``phonos_agent_graph_log``. Never breaks the write it describes."""
+    if not rows:
+        return
+    try:
+        for row in rows:
+            db.execute(
+                "INSERT INTO phonos_agent_graph_log (scope_key, op, item, node_key, src_key, dst_key, rel, label, name, "
+                "before_props, after_props, source, chat_id) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                (scope, row["op"], row.get("item") or "node", row.get("node_key"), row.get("src"), row.get("dst"),
+                 row.get("rel"), row.get("label"), (row.get("name") or "")[:200] or None, _clip(row.get("before")),
+                 _clip(row.get("after")), row.get("source", source) or None, row.get("chat_id", chat_id)))
+        if random.random() < 0.02:
+            _trim_log(db, scope)
+    except Exception:  # noqa: BLE001 - the log is a record, not a gate
+        try:
+            db.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _trim_log(db, scope: str, keep: int | None = None) -> int:
+    keep = int(keep or LOG_MAX_PER_SCOPE)
+    row = as_dict(db.execute("SELECT id FROM phonos_agent_graph_log WHERE scope_key = %s ORDER BY id DESC "
+                             "LIMIT 1 OFFSET %s", (scope, keep)).fetchone())
+    if not row:
+        return 0
+    cursor = db.execute("DELETE FROM phonos_agent_graph_log WHERE scope_key = %s AND id <= %s", (scope, row["id"]))
+    return int(getattr(cursor, "rowcount", 0) or 0)
+
+
+def _evolve_source(db, chat_id: int | None, source: str) -> str:
+    """Writes made in a project's AutoEvolve chat are marked ``evolve``, whatever tool made them."""
+    if not chat_id:
+        return source
+    try:
+        from . import evolve
+
+        return "evolve" if evolve.is_evolve_chat(db, chat_id) else source
+    except Exception:  # noqa: BLE001
+        return source
+
+
 def upsert(db, scope: str, nodes: list | None = None, edges: list | None = None, *, source: str = "copilot",
            mirror: bool = True, chat_id: int | None = None) -> dict:
     """Insert or update nodes and edges. Edge endpoints that do not exist are created as stubs.
@@ -234,6 +329,9 @@ def upsert(db, scope: str, nodes: list | None = None, edges: list | None = None,
     ``job:42``); keys merged into another node are redirected to it.
     """
     ensure_schema(db)
+    source = _evolve_source(db, chat_id, source)
+    log: list[dict] = []
+    touched: set[str] = set()
     nodes = list(nodes or [])
     edges = list(edges or [])
     if len(nodes) + len(edges) > MAX_UPSERT:
@@ -312,12 +410,15 @@ def upsert(db, scope: str, nodes: list | None = None, edges: list | None = None,
     def _insert_node(node: dict) -> None:
         nonlocal created
         db.execute(
-            "INSERT INTO phonos_agent_graph_nodes (scope_key, node_key, label, name, props, source, chat_id) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s)",
-            (scope, node["key"], node["label"], node["name"], node["props"], source, chat_id),
+            "INSERT INTO phonos_agent_graph_nodes (scope_key, node_key, label, name, props, source, chat_id, "
+            "first_source, last_touched_at, touch_count) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, CURRENT_TIMESTAMP, 1)",
+            (scope, node["key"], node["label"], node["name"], node["props"], source, chat_id, source),
         )
         have[node["key"]] = {"id": None, "node_key": node["key"], **{k: node[k] for k in ("label", "name", "props")},
                              "source": source}
+        log.append({"op": "assert", "node_key": node["key"], "label": node["label"], "name": node["name"],
+                    "after": node["props"]})
         created += 1
 
     for node in clean_nodes:
@@ -332,11 +433,23 @@ def upsert(db, scope: str, nodes: list | None = None, edges: list | None = None,
                 and (row.get("source") or "") == source):
             continue
         text = json.dumps(merged, ensure_ascii=False)
+        content_changed = merged != before or row["label"] != node["label"] or row["name"] != node["name"]
         db.execute(
             "UPDATE phonos_agent_graph_nodes SET label = %s, name = %s, props = %s, source = %s, "
-            "updated_at = CURRENT_TIMESTAMP WHERE scope_key = %s AND node_key = %s",
-            (node["label"], node["name"], text, source, scope, node["key"]),
+            "first_source = COALESCE(first_source, %s), updated_at = CURRENT_TIMESTAMP"
+            + (", last_touched_at = CURRENT_TIMESTAMP, touch_count = COALESCE(touch_count, 0) + 1"
+               if content_changed else "")
+            + " WHERE scope_key = %s AND node_key = %s",
+            (node["label"], node["name"], text, source, row.get("source") or source, scope, node["key"]),
         )
+        if content_changed:
+            old, new = _diff(before, merged)
+            if row["label"] != node["label"]:
+                old["~label"], new["~label"] = row["label"], node["label"]
+            if row["name"] != node["name"]:
+                old["~name"], new["~name"] = row["name"], node["name"]
+            log.append({"op": "update", "node_key": node["key"], "label": node["label"], "name": node["name"],
+                        "before": old, "after": new})
         row.update(label=node["label"], name=node["name"], props=text, source=source)
 
     have_edges: dict[tuple, dict] = {}
@@ -357,11 +470,17 @@ def upsert(db, scope: str, nodes: list | None = None, edges: list | None = None,
         if row is None:
             db.execute(
                 "INSERT INTO phonos_agent_graph_edges (scope_key, src_key, dst_key, rel, props, source, confidence, "
-                "evidence, chat_id) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
-                (scope, *ident, edge["props"], source, edge["confidence"], edge["evidence"], chat_id),
+                "evidence, chat_id, first_source, updated_at) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, CURRENT_TIMESTAMP)",
+                (scope, *ident, edge["props"], source, edge["confidence"], edge["evidence"], chat_id, source),
             )
             have_edges[ident] = {"props": edge["props"], "source": source, "confidence": edge["confidence"],
                                  "evidence": edge["evidence"]}
+            log.append({"op": "assert", "item": "edge", "src": ident[0], "dst": ident[1], "rel": ident[2],
+                        "after": {**json.loads(edge["props"]),
+                                  **({"confidence": edge["confidence"]} if edge["confidence"] is not None else {}),
+                                  **({"evidence": edge["evidence"]} if edge["evidence"] else {})}})
+            touched.update(ident[:2])
             edges_created += 1
             continue
         edges_updated += 1
@@ -371,10 +490,24 @@ def upsert(db, scope: str, nodes: list | None = None, edges: list | None = None,
         if (row.get("props") == edge["props"] and (row.get("source") or "") == source
                 and row.get("confidence") == confidence and row.get("evidence") == evidence):
             continue
-        db.execute("UPDATE phonos_agent_graph_edges SET props = %s, source = %s, confidence = %s, evidence = %s "
+        db.execute("UPDATE phonos_agent_graph_edges SET props = %s, source = %s, confidence = %s, evidence = %s, "
+                   "first_source = COALESCE(first_source, %s), updated_at = CURRENT_TIMESTAMP "
                    "WHERE scope_key = %s AND src_key = %s AND dst_key = %s AND rel = %s",
-                   (edge["props"], source, confidence, evidence, scope, *ident))
+                   (edge["props"], source, confidence, evidence, row.get("source") or source, scope, *ident))
+        old_props, new_props = load_json(row.get("props"), {}) or {}, json.loads(edge["props"])
+        if old_props != new_props or row.get("confidence") != confidence or row.get("evidence") != evidence:
+            old, new = _diff({**old_props, "confidence": row.get("confidence"), "evidence": row.get("evidence")},
+                             {**new_props, "confidence": confidence, "evidence": evidence})
+            log.append({"op": "update", "item": "edge", "src": ident[0], "dst": ident[1], "rel": ident[2],
+                        "before": old, "after": new})
+            touched.update(ident[:2])
         row.update(props=edge["props"], source=source, confidence=confidence, evidence=evidence)
+    touched -= {r["node_key"] for r in log if r.get("node_key") and r["op"] in ("assert", "update")}
+    for chunk in _chunks(sorted(touched)):
+        db.execute("UPDATE phonos_agent_graph_nodes SET last_touched_at = CURRENT_TIMESTAMP, "
+                   f"touch_count = COALESCE(touch_count, 0) + 1 WHERE scope_key = %s AND node_key IN ({_marks(chunk)})",
+                   (scope, *chunk))
+    _write_log(db, scope, log, source=source, chat_id=chat_id)
     db.commit()
     mirrored = None
     if mirror and (clean_nodes or clean_edges):
@@ -388,17 +521,29 @@ def upsert(db, scope: str, nodes: list | None = None, edges: list | None = None,
     }
 
 
-def delete_nodes(db, scope: str, keys: list) -> dict:
+def delete_nodes(db, scope: str, keys: list, *, source: str = "", chat_id: int | None = None,
+                 op: str = "delete") -> dict:
     ensure_schema(db)
     keys = [_clean_key(k) for k in (keys or [])][:MAX_UPSERT]
     removed = 0
+    log: list[dict] = []
     for key in keys:
+        old = as_dict(db.execute("SELECT label, name, props, source FROM phonos_agent_graph_nodes "
+                                 "WHERE scope_key = %s AND node_key = %s", (scope, key)).fetchone())
+        n_edges = int((as_dict(db.execute(
+            "SELECT COUNT(*) AS n FROM phonos_agent_graph_edges WHERE scope_key = %s AND (src_key = %s OR dst_key = %s)",
+            (scope, key, key)).fetchone()) or {}).get("n") or 0)
         db.execute("DELETE FROM phonos_agent_graph_edges WHERE scope_key = %s AND (src_key = %s OR dst_key = %s)",
                    (scope, key, key))
         cursor = db.execute("DELETE FROM phonos_agent_graph_nodes WHERE scope_key = %s AND node_key = %s",
                             (scope, key))
         removed += int(getattr(cursor, "rowcount", 0) or 0)
         db.execute("DELETE FROM phonos_agent_graph_aliases WHERE scope_key = %s AND node_key = %s", (scope, key))
+        if old:
+            log.append({"op": op, "node_key": key, "label": old.get("label"), "name": old.get("name"),
+                        "before": {**(load_json(old.get("props"), {}) or {}), "~source": old.get("source"),
+                                   "~edges": n_edges}})
+    _write_log(db, scope, log, source=source, chat_id=chat_id)
     db.commit()
     if keys and neo4j_config(db).get("enabled"):
         try:
@@ -411,6 +556,8 @@ def delete_nodes(db, scope: str, keys: list) -> dict:
 
 def clear(db, scope: str) -> None:
     ensure_schema(db)
+    counts = {"nodes": _count(db, "phonos_agent_graph_nodes", scope), "edges": _count(db, "phonos_agent_graph_edges", scope)}
+    _write_log(db, scope, [{"op": "clear", "item": "graph", "before": counts}])
     db.execute("DELETE FROM phonos_agent_graph_edges WHERE scope_key = %s", (scope,))
     db.execute("DELETE FROM phonos_agent_graph_nodes WHERE scope_key = %s", (scope,))
     db.execute("DELETE FROM phonos_agent_graph_aliases WHERE scope_key = %s", (scope,))
@@ -439,8 +586,9 @@ def prune(db, scope: str, policy: dict | None = None) -> dict:
         (scope, *params)).fetchall()]
     removed_nodes = 0
     for start in range(0, len(keys), MAX_UPSERT):
-        removed_nodes += delete_nodes(db, scope, keys[start:start + MAX_UPSERT])["removed"]
+        removed_nodes += delete_nodes(db, scope, keys[start:start + MAX_UPSERT], op="prune")["removed"]
     if sources_off:
+        _write_log(db, scope, [{"op": "prune", "item": "edges", "before": {"sources": sources_off}}])
         db.execute("DELETE FROM phonos_agent_graph_edges WHERE scope_key = %s AND COALESCE(source, '') IN ("
                    + ", ".join(["%s"] * len(sources_off)) + ")", (scope, *sources_off))
         db.commit()
@@ -540,8 +688,11 @@ def merge(db, scope: str, keep: str, drop: list[str]) -> dict:
             db.execute("INSERT INTO phonos_agent_graph_aliases (scope_key, alias, node_key) VALUES (%s, %s, %s)",
                        (scope, key, keep))
         merged.append(key)
-    db.execute("UPDATE phonos_agent_graph_nodes SET props = %s, updated_at = CURRENT_TIMESTAMP WHERE id = %s",
+    db.execute("UPDATE phonos_agent_graph_nodes SET props = %s, updated_at = CURRENT_TIMESTAMP, "
+               "last_touched_at = CURRENT_TIMESTAMP, touch_count = COALESCE(touch_count, 0) + 1 WHERE id = %s",
                (json.dumps(jsonable(props), ensure_ascii=False)[:MAX_PROPS_CHARS * 2], target["id"]))
+    _write_log(db, scope, [{"op": "merge", "node_key": keep, "before": {"merged": merged},
+                            "after": {"edges_moved": moved}}] if merged else [])
     db.commit()
     return {"kept": keep, "merged": merged, "edges_moved": moved}
 
@@ -659,6 +810,116 @@ def shortest_path(db, scope: str, src: str, dst: str, *, max_depth: int = 6) -> 
     return {"found": True, "length": len(chain), "nodes": [nodes[k] for k in keys if k in nodes], "edges": chain}
 
 
+# ---------------------------------------------------------------------------
+# history and heat (the living graph)
+# ---------------------------------------------------------------------------
+def _log_out(row) -> dict:
+    item = jsonable(as_dict(row) or {})
+    out = {"id": item.get("id"), "op": item.get("op"), "item": item.get("item"), "source": item.get("source") or "",
+           "chat_id": item.get("chat_id"), "at": item.get("created_at")}
+    for name in ("node_key", "src_key", "dst_key", "rel", "label", "name"):
+        if item.get(name):
+            out[name.replace("_key", "")] = item[name]
+    for name in ("before_props", "after_props"):
+        if item.get(name):
+            out[name.split("_")[0]] = load_json(item[name], item[name])
+    return out
+
+
+def history(db, scope: str, *, after_id: int = 0, before_id: int = 0, key: str = "", source: str = "",
+            limit: int = 100) -> dict:
+    """The change log, newest first: ``after_id`` for "what changed since", ``key`` for one node's story."""
+    ensure_schema(db)
+    where, params = ["scope_key = %s"], [scope]
+    if after_id:
+        where.append("id > %s")
+        params.append(int(after_id))
+    if before_id:
+        where.append("id < %s")
+        params.append(int(before_id))
+    if key:
+        key = resolve(db, scope, _clean_key(key))
+        where.append("(node_key = %s OR src_key = %s OR dst_key = %s)")
+        params += [key, key, key]
+    if source:
+        where.append("COALESCE(source, '') = %s")
+        params.append(str(source)[:40])
+    limit = max(1, min(int(limit or 100), 500))
+    rows = db.execute("SELECT * FROM phonos_agent_graph_log WHERE " + " AND ".join(where) + " ORDER BY id DESC LIMIT %s",
+                      (*params, limit)).fetchall()
+    head = as_dict(db.execute("SELECT MAX(id) AS id FROM phonos_agent_graph_log WHERE scope_key = %s",
+                              (scope,)).fetchone()) or {}
+    return {"entries": [_log_out(r) for r in rows], "head": int(head.get("id") or 0)}
+
+
+def log_head(db, scope: str) -> int:
+    ensure_schema(db)
+    row = as_dict(db.execute("SELECT MAX(id) AS id FROM phonos_agent_graph_log WHERE scope_key = %s",
+                             (scope,)).fetchone()) or {}
+    return int(row.get("id") or 0)
+
+
+def changes_summary(db, scope: str, *, after_id: int = 0) -> dict:
+    """Counts of changes since ``after_id``: by operation, by source and the nodes touched most."""
+    ensure_schema(db)
+    by_op = {as_dict(r)["op"]: int(as_dict(r)["n"]) for r in db.execute(
+        "SELECT op, COUNT(*) AS n FROM phonos_agent_graph_log WHERE scope_key = %s AND id > %s GROUP BY op",
+        (scope, int(after_id))).fetchall()}
+    by_source = {(as_dict(r)["source"] or "unknown"): int(as_dict(r)["n"]) for r in db.execute(
+        "SELECT COALESCE(source, '') AS source, COUNT(*) AS n FROM phonos_agent_graph_log WHERE scope_key = %s "
+        "AND id > %s GROUP BY COALESCE(source, '')", (scope, int(after_id))).fetchall()}
+    top = as_dicts(db.execute(
+        "SELECT node_key, MAX(name) AS name, MAX(label) AS label, COUNT(*) AS n FROM phonos_agent_graph_log "
+        "WHERE scope_key = %s AND id > %s AND node_key IS NOT NULL GROUP BY node_key ORDER BY n DESC, node_key LIMIT 8",
+        (scope, int(after_id))).fetchall())
+    return {"total": sum(by_op.values()), "by_op": by_op, "by_source": by_source,
+            "top": [{"key": t["node_key"], "name": t.get("name") or t["node_key"], "label": t.get("label"),
+                     "changes": int(t["n"])} for t in top],
+            "head": log_head(db, scope)}
+
+
+def timeline(db, scope: str, *, days: int = 30) -> list[dict]:
+    """Changes per day for the last ``days`` days (oldest first), for the activity strip."""
+    ensure_schema(db)
+    rows = as_dicts(db.execute(
+        "SELECT created_at, source FROM phonos_agent_graph_log WHERE scope_key = %s ORDER BY id DESC LIMIT 20000",
+        (scope,)).fetchall())
+    today = datetime.now(timezone.utc).date()
+    buckets: dict[str, dict] = {}
+    for offset in range(days - 1, -1, -1):
+        day = today.fromordinal(today.toordinal() - offset).isoformat()
+        buckets[day] = {"day": day, "changes": 0, "evolve": 0}
+    for row in rows:
+        stamp = _parse_ts(row.get("created_at"))
+        if stamp is None:
+            continue
+        day = stamp.date().isoformat()
+        if day in buckets:
+            buckets[day]["changes"] += 1
+            if (row.get("source") or "") == "evolve":
+                buckets[day]["evolve"] += 1
+    return list(buckets.values())
+
+
+def hottest(db, scope: str, *, limit: int = 12, labels: list[str] | None = None,
+            exclude_labels: tuple[str, ...] = ("Job", "File", "Chat", "Question", "Project", "Model")) -> list[dict]:
+    """The nodes worked on most lately, hottest first."""
+    ensure_schema(db)
+    where, params = ["scope_key = %s", "last_touched_at IS NOT NULL"], [scope]
+    if labels:
+        where.append(f"label IN ({_marks(labels)})")
+        params += list(labels)
+    elif exclude_labels:
+        where.append(f"label NOT IN ({_marks(exclude_labels)})")
+        params += list(exclude_labels)
+    rows = as_dicts(db.execute("SELECT * FROM phonos_agent_graph_nodes WHERE " + " AND ".join(where)
+                               + " ORDER BY last_touched_at DESC LIMIT 400", tuple(params)).fetchall())
+    nodes = [_node_out(r) for r in rows]
+    nodes.sort(key=lambda n: (-(n.get("heat") or 0), n["key"]))
+    return [{k: n.get(k) for k in ("key", "label", "name", "heat", "touches", "last_touched_at", "source", "proposed")}
+            for n in nodes[:max(1, min(int(limit), 100))]]
+
+
 def snapshot(db, scope: str, *, limit: int = 600, label: str = "", filters: dict | None = None) -> dict:
     """Nodes and edges for the Graph view.
 
@@ -722,7 +983,7 @@ def snapshot(db, scope: str, *, limit: int = 600, label: str = "", filters: dict
         if node["key"] in aliases:
             node["aliases"] = sorted(aliases[node["key"]])
     return {"nodes": nodes, "edges": edges, "stats": stats(db, scope), "truncated": total > limit, "total": total,
-            "filtered": bool(labels_off or sources_off or rels_off)}
+            "filtered": bool(labels_off or sources_off or rels_off), "log_head": log_head(db, scope)}
 
 
 # ---------------------------------------------------------------------------

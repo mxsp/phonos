@@ -141,6 +141,11 @@ def load(ctx: ToolContext, source: str, *, accept: str = "application/pdf,*/*;q=
             return Loaded(raw, str(item.get("title") or "artifact"), "artifact")
         return Loaded(content.encode("utf-8"), str(item.get("title") or "artifact"), "artifact")
     if lowered.startswith(("http://", "https://", "url:")):
+        if (ctx.extras or {}).get("observe"):
+            # An unattended AutoEvolve episode reads untrusted text; a fetched address could carry project data out in
+            # its query string. It may read a PMID, DOI, library paper, project file or workspace path instead.
+            raise ToolError("Web addresses are not opened in an AutoEvolve episode. Use a PMID, DOI, library paper, "
+                            "project file or workspace path.", kind="permission")
         url = source[4:].strip() if lowered.startswith("url:") else source
         data, final = _download(ctx, url, accept)
         return Loaded(data, os.path.basename(final.split("?")[0]) or "download", "web", url=final)
@@ -160,8 +165,8 @@ def load(ctx: ToolContext, source: str, *, accept: str = "application/pdf,*/*;q=
 
 def save_to_workspace(ctx: ToolContext, rel: str, data: bytes, tool: str) -> str:
     """Store bytes in the workspace (not in a subagent, which must not write); returns the path or ''."""
-    if (ctx.extras or {}).get("subagent") or ctx.db is None:
-        return ""
+    if (ctx.extras or {}).get("subagent") or (ctx.extras or {}).get("observe") or ctx.db is None:
+        return ""  # a subagent and an unattended AutoEvolve episode never write into the workspace
     try:
         return workspace.store_bytes(ctx.db, owner(ctx), rel, data, chat_id=ctx.chat_id, tool=tool)["path"]
     except workspace.WorkspaceError:

@@ -301,9 +301,10 @@
 
                 <div class="form-group">
                     <label class="checkbox-label">
-                        <input type="checkbox" name="accept_tos" required>
-                        <span>I agree to the <a href="{{ url_for('terms_of_service') }}" target="_blank" rel="noopener">Terms of Service</a> and <a href="{{ url_for('datenschutz') }}" target="_blank" rel="noopener">Privacy Policy</a></span>
+                        <input type="checkbox" name="accept_tos" value="on" required>
+                        <span>I agree to the <a href="{{ url_for('terms_of_service') }}" target="_blank" rel="noopener">Terms of Service</a></span>
                     </label>
+                    <p class="form-hint">Read the <a href="{{ url_for('datenschutz') }}" target="_blank" rel="noopener">Privacy Notice</a> for information about account data and external services.</p>
                 </div>
 
                 <button type="submit" class="btn-primary" data-i18n="auth.signUpCta">Create Account</button>

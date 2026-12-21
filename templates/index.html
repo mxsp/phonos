@@ -279,6 +279,15 @@
         }
         .landing-hint { margin-top: 8px; font-size: 13px; color: #8E8E93; line-height: 1.5; }
         .hero-copy .cta-row .btn { min-width: 148px; justify-content: center; }
+        #release-open { padding: 6px 11px; border-radius: 20px; background: #102b25; color: #87efd1; border: 1px solid #265146; font-size: 12px; font-weight: 600; cursor: pointer; }
+        #release-dialog { box-sizing: border-box; margin: auto; width: min(440px, 92vw); max-height: 90dvh; padding: 26px; border-radius: 20px; background: #1c1c20; border: 1px solid #ffffff24; color: #fafafa; box-shadow: 0 24px 90px #0008; }
+        #release-dialog::backdrop { background: #05060aa8; backdrop-filter: blur(5px); }
+        #release-dialog h2 { font-size: 24px; letter-spacing: -.03em; margin: 0 0 18px; }
+        #release-dialog p { font-size: 15px; line-height: 1.55; color: #cccbd1; margin: 12px 0; }
+        #release-dialog strong { color: #87efd1; }
+        #release-dialog a { color: #8bc6ff; text-underline-offset: 3px; font-size: 14px; }
+        #release-dialog form { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 20px; padding-top: 18px; border-top: 1px solid #ffffff21; }
+        #release-dialog button { background: #f5f5f7; color: #17171a; font-weight: 600; padding: 10px 18px; border-radius: 10px; cursor: pointer; border: 0; }
     </style>
     <link rel="stylesheet" href="{{ url_for('static', filename='css/brutalist.css') }}">
     <style>
@@ -325,7 +334,8 @@
                     <span class="brand-name" data-i18n="common.phonos">Phonos</span>
                 </a>
                 <div class="top-meta">
-                                        <button class="lang-toggle" id="lang-toggle" onclick="window.i18n && window.i18n.toggleLanguage()" title="Switch language">DE</button>
+                    <button id="release-open" aria-haspopup="dialog" aria-controls="release-dialog">V2 release</button>
+                    <button class="lang-toggle" id="lang-toggle" onclick="window.i18n && window.i18n.toggleLanguage()" title="Switch language">DE</button>
                 </div>
             </div>
 
@@ -769,6 +779,29 @@
                         });
                 });
             }
+        })();
+    </script>
+    <dialog id="release-dialog" aria-labelledby="release-title">
+        <h2 id="release-title">What’s new in Phonos V2</h2>
+        <p><strong>Pandora</strong> now calls tools and runs simulations more reliably.</p>
+        <p>We hardened the <strong>AlphaFold 2</strong> and <strong>Chai-1</strong> integrations and verified successful runs for both.</p>
+        <form method="dialog">
+            <a href="mailto:maximilian.scheinastpeter@student.hs-anhalt.de?subject=Phonos%20V2%20feedback">Send feedback or request a feature ↗</a>
+            <button autofocus>Close</button>
+        </form>
+    </dialog>
+    <script>
+        (() => {
+            const dialog = document.getElementById('release-dialog');
+            const trigger = document.getElementById('release-open');
+            const key = 'phonos.release.v2.dismissed';
+            trigger.addEventListener('click', () => dialog.showModal());
+            dialog.addEventListener('close', () => {
+                try { sessionStorage.setItem(key, '1'); } catch {}
+                trigger.focus({preventScroll:true});
+            });
+            try { if (sessionStorage.getItem(key)) return; } catch {}
+            dialog.showModal();
         })();
     </script>
 </body>

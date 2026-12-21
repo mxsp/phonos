@@ -1076,6 +1076,12 @@ def build(
     from . import campaign as _campaign
     _scope_key = _campaign.scope_key_from(scope, user.get("id"))
     campaign_block = _campaign.campaign_digest(db, _scope_key, chat.get("id"))
+    # What the project already knows about what this message names (knowledge_bridge, roadmap 63).
+    knowledge_bridge_block = ""
+    if query and str(settings.get("project_knowledge") or "auto") != "off":
+        from . import knowledge_bridge
+
+        knowledge_bridge_block = knowledge_bridge.prompt_block(db, user, scope, query, context)
     session = (
         "## Session\n"
         f"User: {user.get('username') or user.get('email') or 'unknown'} "
@@ -1094,6 +1100,7 @@ def build(
         f"{page_context.render(context)}\n"
         f"{research_profile}"
         f"{memory}"
+        f"{knowledge_bridge_block}"
         f"{plan_block}"
         f"{campaign_block}"
         f"{checkpoint_block(prefs)}"

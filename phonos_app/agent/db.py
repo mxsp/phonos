@@ -623,11 +623,54 @@ def _migrations() -> list[tuple[int, str, list[str]]]:
             "CREATE INDEX IF NOT EXISTS idx_agent_actions_run ON phonos_agent_actions(run_id, id)",
             "CREATE INDEX IF NOT EXISTS idx_agent_actions_input ON phonos_agent_actions(input_id, state)",
         ]),
+        (14, "living project graph (change log, heat) and AutoEvolve", [
+            # Every write to the knowledge graph, append-only: what changed, by which source and chat.
+            f"""CREATE TABLE IF NOT EXISTS phonos_agent_graph_log (
+                id {pk}, scope_key TEXT NOT NULL, op TEXT NOT NULL, item TEXT NOT NULL,
+                node_key TEXT, src_key TEXT, dst_key TEXT, rel TEXT, label TEXT, name TEXT,
+                before_props TEXT, after_props TEXT, source TEXT, chat_id INTEGER,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )""",
+            "CREATE INDEX IF NOT EXISTS idx_agent_graph_log_scope ON phonos_agent_graph_log(scope_key, id)",
+            "CREATE INDEX IF NOT EXISTS idx_agent_graph_log_node ON phonos_agent_graph_log(scope_key, node_key)",
+            # One row per project: the AutoEvolve level, its budgets and the scheduler's lease.
+            f"""CREATE TABLE IF NOT EXISTS phonos_agent_evolve (
+                id {pk}, project_id INTEGER NOT NULL UNIQUE, scope_key TEXT NOT NULL,
+                level TEXT NOT NULL DEFAULT 'off', settings TEXT, owner_user_id INTEGER, chat_id INTEGER,
+                status TEXT NOT NULL DEFAULT 'idle', paused INTEGER NOT NULL DEFAULT 0,
+                lease_owner TEXT, lease_until TEXT, run_id INTEGER, episode INTEGER NOT NULL DEFAULT 0,
+                episode_started_at TEXT, last_episode_at TEXT, next_episode_at TEXT,
+                last_watch_at TEXT, last_digest_at TEXT, last_sweep_at TEXT,
+                day TEXT, episodes_today INTEGER NOT NULL DEFAULT 0, tokens_today INTEGER NOT NULL DEFAULT 0,
+                fail_streak INTEGER NOT NULL DEFAULT 0, last_error TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )""",
+            # What AutoEvolve did (the live ticker and activity feed of the AutoEvolve tab).
+            f"""CREATE TABLE IF NOT EXISTS phonos_agent_evolve_events (
+                id {pk}, project_id INTEGER NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL,
+                body TEXT, refs TEXT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )""",
+            "CREATE INDEX IF NOT EXISTS idx_agent_evolve_events ON phonos_agent_evolve_events(project_id, id)",
+            # Things AutoEvolve found that wait for a person (accept / reject).
+            f"""CREATE TABLE IF NOT EXISTS phonos_agent_evolve_proposals (
+                id {pk}, project_id INTEGER NOT NULL, scope_key TEXT NOT NULL, kind TEXT NOT NULL,
+                dedupe_key TEXT NOT NULL, title TEXT NOT NULL, body TEXT, node_key TEXT, payload TEXT,
+                origin TEXT NOT NULL DEFAULT 'watch', status TEXT NOT NULL DEFAULT 'open',
+                decided_by INTEGER, decided_at TEXT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(project_id, dedupe_key)
+            )""",
+            "CREATE INDEX IF NOT EXISTS idx_agent_evolve_proposals ON phonos_agent_evolve_proposals(project_id, status, id)",
+        ]),
     ]
 
 
 # Columns added by migrations to the original tables: (version, table, column, type).
 _MIGRATION_COLUMNS = [
+    (14, "phonos_agent_graph_nodes", "first_source", "TEXT"),
+    (14, "phonos_agent_graph_nodes", "last_touched_at", "TIMESTAMP"),
+    (14, "phonos_agent_graph_nodes", "touch_count", "INTEGER DEFAULT 0"),
+    (14, "phonos_agent_graph_edges", "first_source", "TEXT"),
+    (14, "phonos_agent_graph_edges", "updated_at", "TIMESTAMP"),
     (13, "phonos_agent_runs", "input_id", "INTEGER"),
     (13, "phonos_agent_runs", "stats", "TEXT"),
     (13, "phonos_agent_runs", "control", "TEXT"),
@@ -642,7 +685,7 @@ _MIGRATION_COLUMNS = [
     (8, "phonos_agent_notes", "everywhere", "INTEGER"),
 ]
 
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 14
 
 
 def schema_version(conn) -> int:

@@ -54,6 +54,11 @@
 .pg-graph-paint { position: absolute; inset: 0 0 auto 0; width: 100%; pointer-events: none; }
 .pg-graph-stage.is-big .pg-graph-svg { position: relative; background: transparent; }
 .pg-graph-svg { display: block; width: 100%; cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; }
+/* 3D view: one canvas, drawn by js/phonos_graph.js (renderGraph3D). */
+.pg-graph-3d { display: block; width: 100%; cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; outline: none; }
+.pg-graph-3d.is-dragging { cursor: grabbing; }
+.pg-graph-3d:focus-visible { box-shadow: inset 0 0 0 2px var(--pg-graph-accent); }
+.pg-graph-mode { font: inherit; font-size: 0.72rem; font-weight: 600; letter-spacing: 0.04em; }
 .pg-graph-svg.is-panning, .pg-graph-svg.is-dragging-node, .pg-graph-svg.is-dragging-node .pg-graph-node { cursor: grabbing; }
 .pg-graph-edge { fill: none; stroke: var(--pg-graph-line); stroke-width: calc(var(--pg-link-w, 1) * 1px / max(var(--pg-k, 1), 1));
     transition: opacity 160ms, stroke 160ms; }

@@ -417,6 +417,7 @@ def create_local_account(
     legal_name: Optional[str] = None,
     lab_team_role: Optional[str] = None,
     actor: str = "system",
+    terms_accepted: bool = False,
 ) -> Dict[str, Any]:
     """Create a local user account immediately (no SMTP or 2FA required)."""
     from plan_service import DEFAULT_PLAN
@@ -455,9 +456,9 @@ def create_local_account(
     db.execute(
         """
         INSERT INTO user_credentials (user_id, email, password, email_verified, plan, tos_accepted, tos_accepted_at, tos_ip_address)
-        VALUES (%s, %s, %s, 1, %s, 1, CURRENT_TIMESTAMP, 'local')
+        VALUES (%s, %s, %s, 1, %s, %s, CASE WHEN %s = 1 THEN CURRENT_TIMESTAMP ELSE NULL END, NULL)
         """,
-        (user_id, norm_email, hashed_pw, user_plan),
+        (user_id, norm_email, hashed_pw, user_plan, int(terms_accepted), int(terms_accepted)),
     )
     db.execute(
         "UPDATE users SET user_credential_id = (SELECT id FROM user_credentials WHERE user_id = %s) WHERE id = %s",

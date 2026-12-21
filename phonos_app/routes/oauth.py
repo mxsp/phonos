@@ -226,7 +226,6 @@ def _handle_google_user(info: dict, is_register: bool):
     db.execute("BEGIN")
     try:
         user_plan = DEFAULT_PLAN
-        user_ip = request.remote_addr or request.environ.get("HTTP_X_FORWARDED_FOR", "unknown")
 
         result = db.execute(
             "INSERT INTO users (user_id, username, legal_name, plan, auth_provider, google_id, access_tier) "
@@ -237,8 +236,8 @@ def _handle_google_user(info: dict, is_register: bool):
 
         db.execute(
             "INSERT INTO user_credentials (user_id, email, password, email_verified, plan, tos_accepted, tos_accepted_at, tos_ip_address) "
-            "VALUES (%s, %s, %s, %s, %s, %s, CURRENT_TIMESTAMP, %s)",
-            (user_id, email, hashed_password, 1, user_plan, 1, user_ip),
+            "VALUES (%s, %s, %s, %s, %s, 0, NULL, NULL)",
+            (user_id, email, hashed_password, 1, user_plan),
         )
 
         db.execute(

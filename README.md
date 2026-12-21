@@ -1,7 +1,7 @@
 # Phonos — Self-Hosted Molecular Discovery, 3D Structure & Bio-AI Workbench
 
 > [!CAUTION]
-> **ACTIVE BETA RELEASE (`v2.0.002`) — STILL IN DEVELOPMENT:** Phonos is still a beta release and has many known issues, rough edges, and breaking changes that are actively being worked on. Expect bugs and incomplete features.
+> **ACTIVE BETA RELEASE (`v2.0.003`) — STILL IN DEVELOPMENT:** Phonos is still a beta release and has many known issues, rough edges, and breaking changes that are actively being worked on. Expect bugs and incomplete features.
 
 > **Research Use Only (RUO):** Phonos and all computational outputs are strictly for **non-clinical research and educational use** — never for clinical diagnosis, patient treatment, or unvalidated wet-lab synthesis. See [DISCLAIMER.md](./DISCLAIMER.md) and [THIRD_PARTY_LICENSES.md](./THIRD_PARTY_LICENSES.md) (note: upstream NVIDIA MolMIM endpoints are restricted to non-commercial R&D).  
 > **License:** Source-available for **non-commercial academic, personal, and research use** under the **Phonos Non-Commercial Source License v1.0** — see [LICENSE](./LICENSE). Copyright (c) 2026 [FyreFlySystems GbR](https://fyreflysystems.de).
@@ -27,7 +27,7 @@
 - [CLI Reference (`phonos`) & Configuration](#cli-reference-phonos--configuration)
 - [Releases, CI/CD & Pull-Based Auto-Updates](#releases-cicd--pull-based-auto-updates)
 - [Documentation Index & Repository Layout](#documentation-index--repository-layout)
-- [Security, Legal & Clean Open-Source Push Note](#security-legal--clean-open-source-push-note)
+- [Security, Legal and Source Distribution](#security-legal-and-source-distribution)
 
 ---
 
@@ -461,7 +461,7 @@ tests/                Unit & integration test suites (`pytest`)
 
 ---
 
-## Security, Legal & Clean Open-Source Push Note
+## Security, Legal and Source Distribution
 
 - [License (Phonos Non-Commercial Source License v1.0)](./LICENSE)
 - [Research-Use-Only & Biosecurity Disclaimer](./DISCLAIMER.md)

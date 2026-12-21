@@ -167,7 +167,7 @@ def alphafold_entry(ctx: ToolContext, args: dict) -> dict:
     result = {"ok": True, "prediction": info,
               "summary": (f"AlphaFold model {info['entry']} for {info['description'] or accession}"
                           f" ({info['organism'] or ''}), mean pLDDT {info['mean_plddt']}.")}
-    if args.get("show") and info["pdb_url"]:
+    if args.get("show") and info["pdb_url"] and not (ctx.extras or {}).get("observe"):  # no artifact in an AutoEvolve episode
         text = _get_text(info["pdb_url"], accept="chemical/x-pdb,text/plain")
         project_id = _scope_project(ctx)
         try:

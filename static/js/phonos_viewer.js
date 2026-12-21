@@ -3119,7 +3119,7 @@
        'custom' scheme so _reapplyColorScheme() can replay it after a style rebuild,
        and toast. Returns false (without touching the current scheme) when the
        structure carries no per-residue backbone data to paint. */
-    PhonosViewer.prototype._applyRampColoring = function (selectData, silent, message, emptyMessage) {
+    PhonosViewer.prototype._applyRampColoring = function (selectData, silent, message, emptyMessage, inRebuild) {
         if (!selectData || !selectData.length) {
             if (!silent) showToast(this, emptyMessage);
             return Promise.resolve(false);
@@ -3128,6 +3128,9 @@
         this._currentAlphaFoldView = false;
         this._colorScheme = 'custom';
         this._customSelectData = { data: selectData };
+        // A rebuild already owns the visual queue. Waiting for another queued
+        // operation here would block every subsequent style and camera change.
+        if (inRebuild) return Promise.resolve(self.instance.visual.select({ data: selectData }));
         return this._queueVisualUpdate(function () {
             try { return self.instance.visual.select({ data: selectData }); } catch (e) {}
         }, false).then(function () {
@@ -3170,7 +3173,7 @@
     };
 
     /* Normalized B-factor / flexibility ramp per residue. */
-    PhonosViewer.prototype._doBFactorColoring = function (silent) {
+    PhonosViewer.prototype._doBFactorColoring = function (silent, inRebuild) {
         if (!this._initialized) return Promise.resolve(false);
         var scores = (this.confidenceData && this.confidenceData.scores) || [];
         var min = Infinity, max = -Infinity;
@@ -3189,18 +3192,18 @@
             return rampColor(BFACTOR_STOPS, (val - min) / span);
         });
         this._rampScheme = 'bfactor';
-        return this._applyRampColoring(data, silent, 'B-factor / Flexibility', 'No B-factor values to color');
+        return this._applyRampColoring(data, silent, 'B-factor / Flexibility', 'No B-factor values to color', inRebuild);
     };
 
     /* Residue electrostatic & polarity class coloring. */
-    PhonosViewer.prototype._doChargeColoring = function (silent) {
+    PhonosViewer.prototype._doChargeColoring = function (silent, inRebuild) {
         if (!this._initialized) return Promise.resolve(false);
         var byChain = (this.confidenceData && this.confidenceData.byChain) || {};
         var data = buildRampSelectData(byChain, function (entry) {
             return RESIDUE_CHARGE_COLORS[entry.resn] || null;
         });
         this._rampScheme = 'charge';
-        return this._applyRampColoring(data, silent, 'Charge & Polarity', 'No amino-acid residues to color');
+        return this._applyRampColoring(data, silent, 'Charge & Polarity', 'No amino-acid residues to color', inRebuild);
     };
 
     /* Secondary structure coloring via Mol* native secondary-structure theme on base reps. */
@@ -3238,13 +3241,19 @@
         });
     };
 
-    PhonosViewer.prototype._doConfidenceColoring = function (silent) {
+    PhonosViewer.prototype._doConfidenceColoring = function (silent, inRebuild) {
         if (!this._initialized) return Promise.resolve(false);
         var self = this;
         this._currentAlphaFoldView = true;
         this._colorScheme = 'confidence';
         this._customSelectData = null;
         this._rampScheme = null;
+
+        // Newly built components have no previous selection to clear.
+        if (inRebuild) {
+            var data = confidenceHasScores(this.confidenceData) ? buildPLDDTSelectData(this.confidenceData.scores) : [];
+            return data.length ? Promise.resolve(self.instance.visual.select({ data: data })) : Promise.resolve(false);
+        }
 
         // visual.select() overpaint is the ONLY reliable way to apply per-residue pLDDT
         // colors on custom blob-URL structures. visual.update({alphafoldView:true}) is
@@ -3498,7 +3507,13 @@
         // Keep the scene entry in step with what is rendered so the SCENE row
         // (style dropdown / colour swatch / opacity) reflects the active structure.
         var targetEntry = this.getSceneEntry(entryId == null ? this.getActiveEntryId() : entryId);
+        // Capture the target and values before waiting for earlier Mol* work.
+        layers = (layers || []).map(function (l) { return Object.assign({}, l); });
+        ligandLayer = ligandLayer && Object.assign({}, ligandLayer);
+        var revision;
         if (targetEntry) {
+            entryId = targetEntry.id;
+            revision = targetEntry._styleRevision = (targetEntry._styleRevision || 0) + 1;
             var firstOn = (layers || []).filter(function (l) { return l && l.on; })[0];
             if (firstOn) {
                 targetEntry.style = firstOn.type === 'stick' ? 'ball-and-stick' : firstOn.type;
@@ -3507,16 +3522,10 @@
             }
         }
         return this._queueVisualUpdate(function () {
-            if (targetEntry && self.getSceneEntry(targetEntry.id) !== targetEntry) return false;
+            if (targetEntry && (self.getSceneEntry(targetEntry.id) !== targetEntry ||
+                targetEntry._styleRevision !== revision)) return false;
             return self._applyDisplayLayers(layers, ligandLayer, colorScheme, entryId);
         }, false);
-    };
-
-    PhonosViewer.prototype._fallbackSingleStyle = function (layers) {
-        var first = (layers || []).filter(function (l) { return l && l.on; })[0];
-        if (!first) return Promise.resolve(false);
-        this._visualStyle = normalizeVisualStyle(first.type);
-        return this._reloadCurrentStructure();
     };
 
     PhonosViewer.prototype._applyDisplayLayers = function (layers, ligandLayer, colorScheme, entryId) {
@@ -3580,7 +3589,8 @@
         var repStore = {};
         var build = async function () {
             added = 0;
-            try { await plugin.managers.structure.component.clear([structure]); } catch (e) {}
+            // Never stack new components on a failed clear.
+            await plugin.managers.structure.component.clear([structure]);
 
             var ref = structure.cell;
             var baseComp = null;
@@ -3636,24 +3646,19 @@
             if (!targetEntry || targetEntry.id === self.getActiveEntryId() || resolved.index === 0) {
                 self._layerReps = repStore;
             }
-            if (!added) {
-                // Nothing rendered: only the single-structure case can safely fall
-                // back to a native preset (a reload would wipe the other entries).
-                if (isPrimaryTarget && self._currentMolstarStructures().length <= 1) {
-                    return self._fallbackSingleStyle(layers);
-                }
-                return false;
-            }
+            // Empty layers are intentional. Never queue a full reload from inside
+            // this queued operation, even when a representation failed to build.
+            if (!added) return !layers.some(function (l) { return l.on; });
             self._fireLoaded();
             var colorPromise = Promise.resolve(true);
             if (isPrimaryTarget) {
                 // Rebuilding removes old overpaint as part of the representation.
                 // PDBe clearSelection would traverse already-deleted refs here.
-                if (OVERPAINT_SCHEMES[colorScheme]) {
+                if (OVERPAINT_SCHEMES[colorScheme] && layers.some(function (l) { return l.on && !l.color; })) {
                     try {
-                        if (colorScheme === 'charge') colorPromise = self._doChargeColoring(true);
-                        else if (colorScheme === 'bfactor') colorPromise = self._doBFactorColoring(true);
-                        else colorPromise = self._doConfidenceColoring(true);
+                        if (colorScheme === 'charge') colorPromise = self._doChargeColoring(true, true);
+                        else if (colorScheme === 'bfactor') colorPromise = self._doBFactorColoring(true, true);
+                        else colorPromise = self._doConfidenceColoring(true, true);
                     } catch (e) {}
                 }
                 // Re-apply any hidden chains if the user hid chains before restyling.
@@ -3678,7 +3683,7 @@
     /* Registry of the layer representations belonging to the entry being edited. */
     PhonosViewer.prototype._activeLayerReps = function () {
         var entry = this.getActiveEntry();
-        if (entry && entry._layerReps) return entry._layerReps;
+        if (entry) return entry._layerReps || {};
         return this._layerReps || {};
     };
 
@@ -3729,13 +3734,29 @@
         }
     };
 
+    // Resolve refs after queued rebuilds, never against a different active file.
+    PhonosViewer.prototype._editLayer = function (key, patch, mutate) {
+        var self = this, entry = this.getActiveEntry();
+        var revision = entry && entry._styleRevision;
+        return this._queueVisualUpdate(function () {
+            if (entry && (self.getSceneEntry(entry.id) !== entry || entry._styleRevision !== revision)) return false;
+            var reps = entry ? entry._layerReps : self._layerReps;
+            if (!reps || !reps[key]) return false;
+            var cfg = entry && entry._displayConfig;
+            if (cfg) {
+                var layer = key === '__ligand' ? cfg.ligandLayer : cfg.layers.find(function (l) { return l.type === key; });
+                if (layer) Object.assign(layer, patch);
+                if (layer && layer === cfg.layers.find(function (l) { return l.on; })) Object.assign(entry, patch);
+            }
+            return self._updateRepTransform(reps[key], mutate);
+        }, false);
+    };
+
     /* Smoothly change one layer's opacity (0..1) without rebuilding the scene.
        layerKey: a display type ('cartoon'...) or '__ligand'. */
     PhonosViewer.prototype.updateDisplayLayerOpacity = function (layerKey, opacity) {
-        var sel = this._activeLayerReps()[layerKey];
-        if (!sel) return Promise.resolve(false);
         var a = Math.max(0, Math.min(1, (typeof opacity === 'number' ? opacity : 1)));
-        return this._updateRepTransform(sel, function (old) {
+        return this._editLayer(layerKey, { opacity: a }, function (old) {
             return Object.assign({}, old, {
                 type: Object.assign({}, old.type, {
                     params: Object.assign({}, old.type && old.type.params, { alpha: a })
@@ -3753,11 +3774,9 @@
     /* Smoothly set one layer's custom (uniform) colour without rebuilding. Pass a
        hex string for a solid colour. For 'Auto' (theme) colour, rebuild instead. */
     PhonosViewer.prototype.updateDisplayLayerColor = function (layerKey, hex) {
-        var sel = this._activeLayerReps()[layerKey];
-        if (!sel) return Promise.resolve(false);
         var molColor = hexToMolColor(hex);
         if (molColor == null) return Promise.resolve(false);
-        return this._updateRepTransform(sel, function (old) {
+        return this._editLayer(layerKey, { color: hex }, function (old) {
             return Object.assign({}, old, { colorTheme: { name: 'uniform', params: { value: molColor } } });
         });
     };

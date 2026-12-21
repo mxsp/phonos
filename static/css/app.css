@@ -4732,6 +4732,12 @@ body:has(.inline-job-form) .quick-action-fab {
   transform: scale(0.99);
 }
 
+/* Keyboard focus on every project/status tab (WCAG 2.4.7); inset, because the tab bar clips an outer ring */
+.tabs-v2 .tab-v2:focus-visible {
+  outline: 3px solid var(--color-accent-light, #409cff);
+  outline-offset: -3px;
+}
+
 .tab-v2.active {
   background: var(--color-bg-elevated);
   color: var(--color-text-primary);

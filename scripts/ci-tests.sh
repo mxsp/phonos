@@ -107,6 +107,7 @@ TESTS=(
 failed=()
 if command -v node >/dev/null 2>&1; then
   node --test tests/analytics.test.cjs || failed+=("tests/analytics.test.cjs")
+  node --test tests/dynamic_ui.test.cjs || failed+=("tests/dynamic_ui.test.cjs")
 fi
 for file in "${TESTS[@]}"; do
   echo "::group::$file"

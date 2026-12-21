@@ -77,6 +77,7 @@
         }
     </style>
     <link rel="stylesheet" href="{{ url_for('static', filename='css/brutalist.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/dynamic-ui.css') }}">
     <script src="{{ url_for('static', filename='js/grid-snap.js') }}" data-snap=".card, .dash-v4-panel, .dash-v4-command-bar, .dash-v4-stat-card, .page-container > .page-header, .hero-banner, .auth-card, .stats-overview-item, .model-table" data-snap-skip=".modal .card, .modal-content .card, .dropdown-menu .card" defer></script>
 </head>
 <body class="standalone-analytics" data-page="analytics" data-product="analytics">
@@ -138,6 +139,7 @@
         if (!useVite) {
             document.write('<script defer src="{{ url_for('static', filename='js/file-upload-preview.js') }}"><\/script>');
             document.write('<script defer src="{{ url_for('static', filename='js/ui-utils.js') }}"><\/script>');
+            document.write('<script defer src="{{ url_for('static', filename='js/dynamic-ui.js') }}"><\/script>');
             document.write('<script defer src="{{ url_for('static', filename='js/theme-manager.js') }}"><\/script>');
             document.write('<script defer src="{{ url_for('static', filename='js/ligand_diagram.js') }}"><\/script>');
             document.write('<script defer src="{{ url_for('static', filename='js/simple_tasks.js') }}"><\/script>');

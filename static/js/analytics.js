@@ -283,10 +283,35 @@
         try {
             const book=source ? sheet.create(source.columns,filtered) : sheet.create();
             const d={name:source ? source.name+' · '+source.table+' copy' : 'Sheet '+(files.length+1),
-                book, editing:true, tables:{}};
+                book, editing:true, tables:{}, pid:source?.pid, links:source?.links,
+                source:source ? source.name+' · '+source.table : null, provenance:source ? parameters(source) : ''};
             recalculate(d);
             add(d);
         } catch(e) { error(e.message); }
+    }
+
+    function parameters(d) {
+        const notes=[];
+        if (d.provenance) notes.push(d.provenance);
+        if (d.records) notes.push(`Alphabet ${d.mode} · Window ${d.width} · Step ${d.step}`);
+        if (d.gray) notes.push(`${d.dark?'Dark':'Bright'} threshold ${d.threshold} · Minimum area ${d.minimum} px`);
+        if (!d.book && d.query) notes.push('Filter · '+d.query);
+        if (!d.book && d.sort) notes.push('Order · '+d.sort+(d.direction===1?' ascending':' descending'));
+        return notes.join('\n').slice(0,6000);
+    }
+
+    function saveSnapshot(d) {
+        try {
+            const book=d.book || sheet.create(d.columns,filtered);
+            check(d.book || filtered.length,'No filtered rows to save.');
+            global.PhonosResearch.saveSnapshot({
+                pid:d.pid, links:d.links||[], title:d.name,
+                source:d.source || d.name+' · '+d.table, notes:parameters(d),
+                worksheet:{columns:book.columns,raw:d.book ? book.raw : book.raw.slice(0,filtered.length)},
+                message:d.book ? 'Save the entire worksheet with its formulas.' :
+                    'Save the filtered table as a worksheet. Original media and chart settings stay local.'
+            });
+        } catch(e) {error(e.message);}
     }
 
     function recalculate(d) {
@@ -464,10 +489,10 @@
         chart?.destroy();chart=null;
         page=0;selected=null;
         const d=active;
-        root.innerHTML=`<header><div><h2>Analytics</h2><small>Local workspace · Cleared on reload</small></div>
+        root.innerHTML=`<header><div><h2>Analytics</h2><small>Unsaved changes clear on reload</small></div>
             <div class="an-actions">
             ${d?select('files','Dataset',files.map((f,i)=>`${i+1} · ${f.name}`),`${files.indexOf(d)+1} · ${d.name}`)+button('close','Close') : ''}
-            ${button('new','New sheet')}${button('open','Open files')}<input hidden multiple type="file" id="ana-input" accept="image/*,.csv,.tsv,.fa,.fasta,.faa,.fna,.pdb,.ent,.mmcif,.cif,.sdf,.mol,.mol2"></div></header>
+            ${d?button('save','Save to project'):''}${button('new','New sheet')}${button('open','Open files')}<input hidden multiple type="file" id="ana-input" accept="image/*,.csv,.tsv,.fa,.fasta,.faa,.fna,.pdb,.ent,.mmcif,.cif,.sdf,.mol,.mol2"></div></header>
             <div role="alert" id="ana-error"></div>
             ${!d?`<section class="an-empty">
                 <svg width="86" height="58" viewBox="0 0 86 58" fill="none" stroke="currentColor" stroke-width="3"><path d="M3 2v52h81M10 40l19-20 15 11L67 8l13 6"/><path opacity=".4" d="M19 48V37m16 11V31m16 17V34m16 14V19"/></svg>
@@ -504,6 +529,7 @@
             find('demo').onclick=demo;
             return;
         }
+        find('save').onclick=()=>saveSnapshot(d);
         find('files').onchange=e=>{active=files[e.target.selectedIndex];render();};
         find('close').onclick=()=>{
             files.splice(files.indexOf(d),1);
@@ -664,12 +690,21 @@
         supports(name) {
             return /\.(csv|tsv|png|jpe?g|bmp|webp|gif|avif|fa|fasta|faa|fna|pdb|ent|cif|mmcif|sdf|mol2?)$/i.test(name);
         },
-        async fromProject(id,name) {
+        restore(pid,item,worksheet) {
+            const book={...sheet.create(),raw:worksheet.raw,columns:worksheet.columns};
+            const d={name:item.title,book,tables:{},editing:true,pid,links:item.links,
+                source:'Snapshot '+item.id,provenance:item.notes};
+            recalculate(d);
+            add(d);
+            global.Views.load('analytics');
+        },
+        async fromProject(id,name,pid) {
             try {
                 const response=await fetch(`/download_file/${encodeURIComponent(id)}?view=true`);
                 check(response.ok && !response.redirected,'Could not load the project file.');
                 const blob=await response.blob();
-                add(await read(new File([blob],name,{type:blob.type})));
+                const d=await read(new File([blob],name,{type:blob.type}));
+                add({...d,pid,links:['file:'+id]});
                 global.Views.load('analytics');
             } catch(e) {global.Toast.error(e.message);}
         },

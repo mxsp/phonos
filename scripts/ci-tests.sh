@@ -40,6 +40,7 @@ TESTS=(
   tests/test_file_security.py
   tests/test_notebook_collab.py
   tests/test_pages_smoke.py
+  tests/test_research_registry.py
   tests/test_project_api_v1.py
   tests/test_stripe_webhook_signature.py
   tests/test_user_model_security.py

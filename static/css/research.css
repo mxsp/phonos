@@ -1,0 +1,76 @@
+/* Research follows the shared Apple HIG presentation tokens. */
+.rs-ui {
+    --rs-line: var(--hig-hairline, #ffffff1a);
+    --rs-bg: var(--hig-surface, #1c1c1e);
+    --rs-fill: var(--hig-surface-elevated, #2c2c2e);
+    --rs-muted: var(--hig-label-secondary, #aeaeb2);
+    --rs-blue: var(--hig-accent, #0a84ff);
+    color: var(--hig-label, #f5f5f7);
+    font: 14px/1.5 var(--hig-font-sans, system-ui);
+    color-scheme: dark;
+    overflow-wrap: anywhere;
+}
+.rs-ui * {box-sizing:border-box}
+.rs-ui [hidden] {display:none!important}
+.rs-workspace {container-type:inline-size;padding-block:12px}
+.rs-ui :is(h2,h3,h4,p) {margin:0;color:inherit}
+.rs-ui :is(h2,h3) {font-size:23px;letter-spacing:-.55px;line-height:1.25}
+.rs-ui h2 {margin-right:auto}
+.rs-ui h3 {margin-top:16px}
+.rs-ui h4 {font-size:13px;font-weight:600;margin:22px 0 4px;color:var(--rs-muted)}
+.rs-ui :is(p,small,code) {font-size:12px;color:var(--rs-muted);margin-top:6px}
+.rs-ui :is(button,input,textarea,select) {
+    font:inherit;font-size:13px;letter-spacing:normal;color:inherit;
+    background:var(--rs-fill);border:1px solid var(--rs-line);border-radius:9px;
+    padding:8px 12px;max-width:100%;accent-color:var(--rs-blue)
+}
+.rs-ui :is(button,summary) {cursor:pointer;font-weight:550}
+.rs-ui button:hover:enabled {filter:brightness(1.16)}
+.rs-ui button:disabled {opacity:.55;cursor:default}
+.rs-ui :is(input,textarea,button,select):focus-visible {outline:2px solid var(--rs-blue);outline-offset:1px}
+.rs-ui button.rs-primary {background:var(--rs-blue);color:white;border-color:transparent}
+.rs-actions {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.rs-workspace>.rs-actions {margin-bottom:16px}
+.rs-actions>input[type=search] {margin-left:auto;width:240px}
+.rs-tabs {background:var(--rs-fill);padding:3px;display:flex;gap:2px;flex-wrap:wrap;border-radius:11px}
+.rs-tabs button {background:none;border:0;padding:6px 12px;color:var(--rs-muted)}
+.rs-tabs button[aria-pressed=true] {color:white;background:#ffffff24;box-shadow:0 1px 3px #0003}
+.rs-split {
+    display:grid;grid-template-columns:minmax(230px,32%) 1fr;border:1px solid var(--rs-line);
+    background:var(--rs-bg);border-radius:16px;min-height:320px;overflow:hidden
+}
+.rs-list {border-right:1px solid var(--rs-line);padding:8px;overflow:auto;max-height:65vh}
+.rs-list button {display:block;text-align:left;width:100%;background:none;border:0;padding:12px}
+.rs-list button small {display:block;margin-top:3px}
+.rs-list button[aria-pressed=true] {background:var(--hig-accent-tint,#0a84ff29)}
+.rs-list button:hover {background:#ffffff0d}
+.rs-split article {padding:clamp(16px,3cqw,30px);min-width:0}
+.rs-split article .rs-actions {justify-content:space-between}
+.rs-split article details {margin-top:24px;padding-top:14px;border-top:1px solid var(--rs-line)}
+.rs-tag {background:#ffffff0f;color:#d1d1d6;border-radius:7px;padding:3px 8px;font-size:12px}
+.rs-notes {white-space:pre-wrap}
+.rs-ui .rs-link {display:block;padding:5px 0;color:#64afff;border:none;background:none;text-align:left}
+dialog.rs-modal {
+    width:min(520px,94vw);max-height:90dvh;padding:24px;background:var(--rs-bg);
+    border:1px solid var(--rs-line);border-radius:20px;box-shadow:0 22px 90px #0008
+}
+dialog.rs-modal::backdrop {background:#0007;backdrop-filter:blur(8px)}
+.rs-modal form {display:grid;gap:14px;margin-top:14px;grid-template-columns:minmax(0,1fr)}
+.rs-modal form>label {display:grid;gap:5px;color:var(--rs-muted);font-size:13px}
+.rs-modal :is(input:not([type=checkbox]),textarea,select) {width:100%;color:#f5f5f7}
+.rs-modal textarea {resize:vertical}
+.rs-modal .rs-actions {justify-content:flex-end}
+.rs-options {min-width:0;margin:0;padding:0;border:none}
+.rs-options legend {font-size:13px;color:var(--rs-muted);padding:0 0 6px}
+.rs-options>div {max-height:132px;overflow:auto}
+.rs-options label {display:flex;align-items:center;gap:8px;padding:7px 0;font-size:13px;cursor:pointer}
+.rs-options input[type=checkbox] {width:16px;height:16px;flex:none}
+.rs-error {color:#ff8581;font-size:13px}
+.rs-error:empty {display:none}
+@container(max-width:640px) {
+    .rs-split {grid-template-columns:minmax(0,1fr)}
+    .rs-list {max-height:215px;border-right:none;border-bottom:1px solid var(--rs-line)}
+    .rs-tabs {width:100%}
+    .rs-tabs button {flex-grow:1;padding-inline:6px}
+    .rs-actions>input[type=search] {width:100%}
+}

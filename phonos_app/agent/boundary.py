@@ -44,6 +44,7 @@ CLOSED_IN_PROJECT = {
 }
 # In a personal chat: tools that would put content into a project.
 WRITES_INTO_PROJECT = {
+    "registry_save",
     "run_model", "run_models", "propose_job", "propose_custom_model_job", "prepare_job", "save_artifact_to_project",
     "database_import", "graph_import_project", "notebook_edit", "notebook_run",
 }
@@ -75,7 +76,12 @@ def is_personal_chat(ctx) -> bool:
 
 def hidden_tools(scope) -> set[str]:
     """Tools that are not offered in this chat."""
-    return set(CLOSED_IN_PROJECT) if scope is not None else set()
+    if scope is None:
+        return {"registry_search", "registry_get", "registry_stats", "registry_save"}
+    hidden = set(CLOSED_IN_PROJECT)
+    if not getattr(scope, "writable", False):
+        hidden.add("registry_save")
+    return hidden
 
 
 def refusal(ctx, name: str, args: dict) -> str:
@@ -132,6 +138,7 @@ def check_result(ctx, name: str, result) -> bool:
 # where a job, file or notebook lives
 # ---------------------------------------------------------------------------
 _TABLES = {
+    "registry": ("research_records", "record_id"),
     "job": ("jobs", "job_id"),
     "file": ("files", "id"),
     "notebook": ("notebooks", "id"),

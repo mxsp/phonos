@@ -144,7 +144,7 @@
         );
         let count = 0;
         inputs.forEach(function (input) {
-            if (count >= 8 || !isVisible(input)) return;
+            if (count >= 8 || !isVisible(input) || input.closest('.an-suite, .rs-ui')) return;
             const value = clip(input.value, 60);
             if (!value) return;
             const key = clip(input.id || input.name || '', 40) || ('field' + count);
@@ -208,6 +208,12 @@
     };
 
     function suggestions() {
+        if (isVisible(document.querySelector('#project-research article[data-record-id]'))) {
+            return [
+                {title:'Trace connections', text:'Check this registry record and summarize its linked project evidence. Cite the IDs and revisions.'},
+                {title:'Review changes', text:'Compare this registry record with its previous revision, if one exists.'},
+            ];
+        }
         const list = SUGGESTIONS[route()] || [
             { title: 'What can you do?', text: 'What can you help me with in Phonos?' },
         ];

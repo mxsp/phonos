@@ -340,7 +340,6 @@
             ${button('undo','Undo') }${button('redo','Redo') }${button('more','+ 10 rows') }${button('col','+ Column')}
             <div class="an-zoom-toolbar-group" style="margin-left:auto">
                 ${button('sheet-zout','−')}<span class="an-zoom-badge" id="ana-sheet-zval">${Math.round(d.sheetZoom*100)}%</span>${button('sheet-zin','+')}
-                ${button('sheet-expand','⤢ Frame Zoom')}
             </div>
             <small>Paste a block from Excel or enter a formula like =AVERAGE(A1:A10)</small></div>
             <div class="an-formula"><strong id="ana-ref"></strong><i>ƒx</i>
@@ -361,7 +360,6 @@
         };
         find('sheet-zout').onclick=()=>setSheetZoom(d.sheetZoom-0.1);
         find('sheet-zin').onclick=()=>setSheetZoom(d.sheetZoom+0.1);
-        find('sheet-expand').onclick=()=>global.PhonosDynamicUI?.openFrameZoom(find('editor'),d.name+' · Worksheet');
         const pageSize=30;
         function focus(r,c,move=false) {
             b.r=r; b.c=c;
@@ -716,7 +714,6 @@
         find('img-zin').onclick=()=>{ d.imgZoom.scale=Math.min(8, Math.round((d.imgZoom.scale*1.35)*100)/100); apply(); };
         find('img-zout').onclick=()=>{ d.imgZoom.scale=Math.max(1, Math.round((d.imgZoom.scale/1.35)*100)/100); apply(); };
         find('img-zreset').onclick=()=>{ d.imgZoom={scale:1,x:0,y:0}; apply(); };
-        find('img-expand').onclick=()=>global.PhonosDynamicUI?.openFrameZoom(find('image-wrap'), d.name+' · Image');
 
         frame.addEventListener('wheel', e=>{
             e.preventDefault();
@@ -798,7 +795,6 @@
                         <div class="an-zoom-toolbar-group">
                             ${button('img-zout','−')}<span class="an-zoom-badge" id="ana-img-zval">100%</span>${button('img-zin','+')}${button('img-zreset','Fit')}
                         </div>
-                        ${button('img-expand','⤢')}
                     </div>
                     <div class="an-image-frame" id="ana-image-frame" title="Scroll to zoom · Drag to pan · Click region to inspect">
                         <canvas id="ana-image"></canvas>
@@ -811,7 +807,6 @@
                             <button type="button" id="ana-mode-pan" aria-pressed="${d.zoomMode==='pan'}" title="Drag to pan when zoomed (or hold Shift)">Pan</button>
                             ${button('zoom-out','−')}<span class="an-zoom-badge" id="ana-zoom-badge">1.0×</span>${button('zoom-in','+')}${button('zoom-reset','Reset')}
                         </div>
-                        ${button('plot-expand','⤢ Frame Zoom')}
                     </div>
                     <div class="an-plot" id="ana-plot-box">
                         <canvas id="ana-chart"></canvas>
@@ -890,7 +885,6 @@
         find('zoom-in').onclick=()=>zoomPlotByFactor(d, 0.72);
         find('zoom-out').onclick=()=>zoomPlotByFactor(d, 1.38);
         find('zoom-reset').onclick=()=>{d.zoom=null;plot();};
-        find('plot-expand').onclick=()=>global.PhonosDynamicUI?.openFrameZoom(find('plot-panel'), d.name+' · '+d.table);
         bindPlotInteractions(d);
         refresh();
     }

@@ -529,7 +529,7 @@
             controls.appendChild(dragBtn);
         }
 
-        if (opts.zoomable !== false) {
+        if (opts.zoomable === true) {
             const zoomBtn = document.createElement('button');
             zoomBtn.type = 'button';
             zoomBtn.className = 'ui-frame-btn ui-frame-btn--zoom';
@@ -583,12 +583,12 @@
             widget.classList.add('ui-frame-enhanced', 'ui-enter');
             widget.style.setProperty('--ui-enter-delay', `${Math.min(idx * 35, 220)}ms`);
 
-            // Attach Frame Controls into panel header when present, or floating top-right
+            // Attach drag control into panel header when present, or floating top-right
             const head = widget.matches('.dash-v5-panel') ? widget.querySelector(':scope > .dash-v5-panel-head') : null;
             if (!widget.querySelector(':scope > .ui-frame-controls, :scope > .dash-v5-panel-head > .ui-frame-controls')) {
                 const controls = createFrameControls(widget, {
                     draggable: true,
-                    zoomable: true,
+                    zoomable: false,
                     floating: !head,
                     title,
                 });

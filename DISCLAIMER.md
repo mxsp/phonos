@@ -21,7 +21,7 @@ You must **never** use Phonos or any connected model endpoint to:
 Operators of self-hosted Phonos instances are solely responsible for enforcing access controls, audit logging, and biosecurity screening appropriate for their jurisdiction and research institution.
 
 ## 4. Data protection and deployment
-For the hosted Phonos service, read the [FyreFly Systems privacy policy](https://fyreflysystems.de/scientific/privacy/#phonos). Independent operators should identify the relevant controller and processors, publish their contact details and retention rules, and assess their own configuration. External computation, AI services, database queries, browser libraries and infrastructure providers can process data outside the installation or the EEA. Check the destination and permission to share before sending any data.
+For the hosted Phonos service, read the [FyreFlySystems GbR privacy policy](https://fyreflysystems.de/scientific/privacy/#phonos). Independent operators should identify the relevant controller and processors, publish their contact details and retention rules, and assess their own configuration. External computation, AI services, database queries, browser libraries and infrastructure providers can process data outside the installation or the EEA. Check the destination and permission to share before sending any data.
 
 ## 5. Third-Party Model Licenses & Commercial Restrictions
 Phonos acts as a client/orchestrator for external or user-hosted models. Connecting an API key or self-hosted container does **not** grant you a license to the underlying model weights or service. In particular:
